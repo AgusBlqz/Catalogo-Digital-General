@@ -1,4 +1,4 @@
-// Utilidades de formateo para el catálogo web
+// Utilidades de formateo y armado de mensajes para el catálogo web
 
 import { siteConfig } from "@/src/config/site";
 import type { ItemCarrito, DatosPedido } from "@/src/types/producto";
@@ -16,53 +16,62 @@ export function formatearMoneda(monto: number): string {
   }
 }
 
-// Genera el mensaje de WhatsApp para el pedido consolidado del carrito
-export function armarMensajePedidoWhatsApp(
+// Precio de referencia: si no hay precio cargado (0 o vacío) se muestra "A consultar"
+export function formatearPrecioReferencia(monto: number): string {
+  return monto > 0 ? formatearMoneda(monto) : "A consultar";
+}
+
+export function tienePrecio(monto: number): boolean {
+  return Number.isFinite(monto) && monto > 0;
+}
+
+// Mensaje de WhatsApp para consultar disponibilidad y precio vigente del carrito
+export function armarMensajeConsultaWhatsApp(
   items: ItemCarrito[],
-  total: number,
+  totalReferencia: number,
   datos?: DatosPedido
 ): string {
   const lineas: string[] = [];
 
-  lineas.push(`🛒 *¡Hola ${siteConfig.nombreTienda}! Quiero hacer un pedido:*`);
+  const saludo = datos?.nombreCliente?.trim() ? `¡Hola! Soy ${datos.nombreCliente.trim()}.` : "¡Hola!";
+  lineas.push(saludo);
+  lineas.push("Quisiera consultar *disponibilidad y precio vigente* de los siguientes productos:");
   lineas.push("");
 
   items.forEach((item, index) => {
-    const subtotal = item.producto.precio * item.cantidad;
-    lineas.push(
-      `${index + 1}. *${item.producto.nombre}* (${item.producto.categoria})`
-    );
-    lineas.push(
-      `   Cantidad: ${item.cantidad} x ${formatearMoneda(item.producto.precio)} = ${formatearMoneda(subtotal)}`
-    );
+    const { producto, cantidad } = item;
+    const codigo = producto.sku ? ` [${producto.sku}]` : "";
+    lineas.push(`${index + 1}. *${producto.nombre}*${codigo}`);
+    lineas.push(`   • Cantidad: ${cantidad}`);
+    lineas.push(`   • Precio de referencia: ${formatearPrecioReferencia(producto.precio)}`);
   });
 
-  lineas.push("");
-  lineas.push(`💰 *Total a abonar: ${formatearMoneda(total)}*`);
+  const hayItemsSinPrecio = items.some((i) => !tienePrecio(i.producto.precio));
 
-  if (datos?.nombreCliente?.trim()) {
-    lineas.push(`👤 *Cliente:* ${datos.nombreCliente.trim()}`);
-  }
-
-  if (datos?.direccionEntrega?.trim()) {
-    lineas.push(`📍 *Dirección de entrega:* ${datos.direccionEntrega.trim()}`);
-  }
-
-  if (datos?.metodoPago?.trim()) {
-    lineas.push(`💳 *Preferencia de pago:* ${datos.metodoPago.trim()}`);
+  if (totalReferencia > 0) {
+    lineas.push("");
+    lineas.push(
+      `*Total estimado de referencia:* ${formatearMoneda(totalReferencia)}${hayItemsSinPrecio ? " (sin incluir productos a consultar)" : ""}`
+    );
   }
 
   if (datos?.observaciones?.trim()) {
-    lineas.push(`📝 *Notas:* ${datos.observaciones.trim()}`);
+    lineas.push("");
+    lineas.push(`*Comentario:* ${datos.observaciones.trim()}`);
   }
 
   lineas.push("");
-  lineas.push("¿Tienen disponibilidad y me confirman los pasos para coordinar la entrega?");
+  lineas.push("¿Me podrían confirmar si están disponibles y el precio vigente? ¡Gracias!");
 
   return lineas.join("\n");
 }
 
-// Genera un mensaje de consulta rápida para un producto individual
-export function armarMensajeConsultaProducto(nombre: string, precio: number): string {
-  return `¡Hola ${siteConfig.nombreTienda}! Me interesa consultar por el producto "${nombre}" (${formatearMoneda(precio)}). ¿Tienen stock disponible?`;
+// Alias por compatibilidad con código existente
+export const armarMensajePedidoWhatsApp = armarMensajeConsultaWhatsApp;
+
+// Mensaje de consulta rápida para un producto individual
+export function armarMensajeConsultaProducto(nombre: string, precio: number, sku?: string): string {
+  const codigo = sku ? ` [${sku}]` : "";
+  const ref = tienePrecio(precio) ? ` (precio de referencia ${formatearMoneda(precio)})` : "";
+  return `¡Hola! Quisiera consultar disponibilidad y precio vigente del producto "${nombre}"${codigo}${ref}. ¡Gracias!`;
 }

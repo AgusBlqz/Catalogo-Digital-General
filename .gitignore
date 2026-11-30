@@ -33,6 +33,7 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 .env.local.bak
+!.env.example
 
 # credenciales y cuentas de servicio (no versionar)
 credentials.json
@@ -41,6 +42,7 @@ service-account*.json
 
 # planillas internas con costos (no versionar)
 *.csv
+!docs/plantilla-google-sheets.csv
 *.xlsx
 *.xls
 

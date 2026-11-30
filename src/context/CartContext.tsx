@@ -3,6 +3,7 @@
 // Contexto global del Carrito de Compras para el Catálogo Web General
 import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
 import type { ItemCarrito, Producto } from '@/src/types/producto';
+import { estaAgotado, maximoUnidades } from '@/src/lib/stock';
 
 interface CartContextType {
   items: ItemCarrito[];
@@ -34,6 +35,8 @@ export function CartProvider({ children }: { children: React.ReactNode }): React
       if (guardado) {
         const parseado = JSON.parse(guardado);
         if (Array.isArray(parseado)) {
+          // Se restaura después del montaje para evitar diferencias de hidratación entre servidor y cliente
+          // eslint-disable-next-line react-hooks/set-state-in-effect
           setItems(parseado);
         }
       }
@@ -61,10 +64,11 @@ export function CartProvider({ children }: { children: React.ReactNode }): React
     producto: Producto,
     cantidad: number = 1
   ): { exito: boolean; mensaje?: string } => {
-    if (producto.stock <= 0) {
+    if (estaAgotado(producto)) {
       return { exito: false, mensaje: 'Producto sin stock disponible' };
     }
 
+    const maximo = maximoUnidades(producto);
     let resultado = { exito: true, mensaje: undefined as string | undefined };
 
     setItems((prevItems) => {
@@ -72,10 +76,10 @@ export function CartProvider({ children }: { children: React.ReactNode }): React
       const cantidadActual = existente ? existente.cantidad : 0;
       const nuevaCantidad = cantidadActual + cantidad;
 
-      if (nuevaCantidad > producto.stock) {
+      if (nuevaCantidad > maximo) {
         resultado = {
           exito: false,
-          mensaje: `Solo hay ${producto.stock} unidades disponibles de este producto.`,
+          mensaje: `Solo podés agregar hasta ${maximo} unidades de este producto.`,
         };
         return prevItems;
       }
@@ -107,7 +111,7 @@ export function CartProvider({ children }: { children: React.ReactNode }): React
     setItems((prevItems) =>
       prevItems.map((item) => {
         if (item.producto.id === productoId) {
-          const maxStock = item.producto.stock;
+          const maxStock = maximoUnidades(item.producto);
           const cantidadAjustada = Math.min(cantidad, maxStock);
           return { ...item, cantidad: cantidadAjustada };
         }

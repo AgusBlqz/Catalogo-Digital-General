@@ -1,49 +1,74 @@
 # Catálogo Digital General
 
-Sistema de catálogo web interactivo y multirubro, diseñado para cargar artículos a la venta, gestionar stock en tiempo real y coordinar pedidos directamente por WhatsApp.
+Catálogo web **sin marca** (white-label) para mostrar productos cargados en una planilla de Google Sheets. El cliente arma una lista de consulta (carrito) y la envía por **WhatsApp** al número configurado para confirmar **disponibilidad y precio vigente**.
 
 ---
 
-## Características Principales
+## Flujo del cliente
 
-* **Catálogo Multirubro:** Filtros automáticos por categoría, buscador en vivo por producto o marca, y ordenamiento por precio o destacados.
-* **Control de Stock:** Visualización de disponibilidad en tiempo real (Disponible, Últimas unidades o Agotado).
-* **Carrito de Compras:** Selección múltiple de artículos con control de stock para no exceder las existencias disponibles.
-* **Cierre de Pedido por WhatsApp:** Al confirmar la compra, se genera automáticamente un mensaje estructurado con el detalle del pedido, precios y subtotales hacia el número del proveedor.
-* **Panel de Administración (`/admin`):** Interfaz para cargar nuevos productos, editar información existente y ajustar stock con un solo clic.
-* **Sincronización con Google Sheets:** Preparado para leer datos desde una hoja de cálculo publicada en formato CSV y actualizar inventario.
-* **Listo para Vercel:** Desarrollado con Next.js y Tailwind CSS para un despliegue inmediato en Vercel.
+1. Explora el catálogo (búsqueda, filtro por categoría y orden).
+2. Agrega a su consulta los productos que le interesan (con precio de referencia o "A consultar").
+3. Envía la consulta: se abre WhatsApp con un mensaje con el detalle de productos y cantidades.
 
----
+## Puesta en marcha local
 
-## Cómo poner en marcha el proyecto en local
+```bash
+npm install
+cp .env.example .env.local   # en Windows: copy .env.example .env.local
+npm run dev
+```
 
-1. Clonar el repositorio y posicionarse en la carpeta:
-   ```bash
-   cd Catalogo-Digital-General
-   ```
+- Catálogo: `http://localhost:3000`
 
-2. Instalar dependencias (solo la primera vez):
-   ```bash
-   npm install
-   ```
+Sin `NEXT_PUBLIC_CATALOG_CSV_URL` se muestran productos de ejemplo (`src/data/productos-ejemplo.ts`).
 
-3. Iniciar el entorno de desarrollo:
-   ```bash
-   npm run dev
-   ```
+## Variables de entorno (`.env.local`)
 
-4. Abrir en el navegador:
-   * **Catálogo para clientes:** `http://localhost:3000`
-   * **Panel de administración:** `http://localhost:3000/admin`
+| Variable | Descripción |
+| --- | --- |
+| `NEXT_PUBLIC_STORE_NAME` | Nombre que se muestra en la cabecera |
+| `NEXT_PUBLIC_STORE_SUBTITLE` / `NEXT_PUBLIC_STORE_DESCRIPTION` | Textos de presentación |
+| `NEXT_PUBLIC_WHATSAPP_NUMBER` | Número que recibe las consultas, solo dígitos (ej. `5491100000000`) |
+| `NEXT_PUBLIC_CATALOG_CSV_URL` | URL de la planilla de Google Sheets |
+| `NEXT_PUBLIC_CURRENCY_CODE` / `NEXT_PUBLIC_CURRENCY_SYMBOL` | Moneda de los precios de referencia |
 
----
+## Conectar Google Sheets
 
-## Estructura del Proyecto
+1. Importá `docs/plantilla-google-sheets.csv` en una planilla nueva (o usá esos encabezados).
+2. Opción A: **Archivo → Compartir → Publicar en la web → CSV** y copiá el enlace.
+   Opción B: compartí la planilla como "Cualquier persona con el enlace (lector)" y copiá la URL normal (`.../edit#gid=0`); se convierte sola a CSV.
+3. Pegá el enlace en `NEXT_PUBLIC_CATALOG_CSV_URL`. Todo cambio que hagas en la planilla se refleja en la web automáticamente (se revalida cada 30 segundos).
 
-* `app/`: Rutas de la aplicación (Página principal, panel `/admin` y endpoints de API).
-* `src/components/`: Componentes modulares (Catálogo, Tarjetas de producto, Carrito deslizable, Barra de navegación y Pie de página).
-* `src/config/site.ts`: Configuración centralizada de marca, teléfono de WhatsApp y moneda.
-* `src/context/CartContext.tsx`: Estado global del carrito de compras.
-* `src/services/productos.ts`: Conexión y lectura del catálogo desde Google Sheets con respaldo local.
-* `src/types/producto.ts`: Modelo de datos de los artículos y pedidos.
+### Columnas soportadas
+
+Los encabezados no distinguen mayúsculas ni acentos (`Categoría` = `categoria`).
+
+| Columna | Obligatoria | Notas |
+| --- | --- | --- |
+| `nombre` | Sí | Filas sin nombre se ignoran |
+| `id` / `sku` | No | Código del producto (se incluye en el mensaje) |
+| `categoria` | No | Por defecto `General` |
+| `precio` | No | Vacío o `0` → se muestra "A consultar" |
+| `stock` | No | Vacío → sin control de stock (se consulta). `0` → Agotado |
+| `disponible` | No | `no` oculta el producto del catálogo |
+| `destacado` | No | `si` lo ordena primero |
+| `marca`, `descripcionCorta`, `descripcionLarga`, `imagenUrl` | No | Sin imagen se usa un placeholder genérico |
+
+## Estructura
+
+- `app/`: página principal del catálogo.
+- `src/components/`: catálogo, tarjetas, modal de detalle, carrito de consulta, navbar y footer.
+- `src/config/site.ts`: configuración leída de variables de entorno.
+- `src/services/productos.ts`: lectura y parseo de Google Sheets (con respaldo local).
+- `src/lib/formato.ts`: formato de precios y mensajes de WhatsApp.
+- `src/lib/stock.ts`: reglas de stock compartidas.
+
+## Trabajo en equipo (ramas)
+
+| Rama | Responsable | Foco |
+| --- | --- | --- |
+| `main` | — | Versión estable, se actualiza vía merge/PR |
+| `rama_agus_desarrollo` | Agus | Base inicial e integraciones |
+| `rama_mati_desarrollo` | Matías | Catálogo, carrito de consulta, WhatsApp y Google Sheets |
+
+Antes de abrir un PR a `main`, traer los últimos cambios (`git fetch` + `git merge origin/main`) y verificar con `npm run build` y `npm run lint`.

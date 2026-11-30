@@ -1,12 +1,9 @@
 import React from 'react';
-import Link from 'next/link';
-import { Store, MessageCircle, ShieldCheck } from 'lucide-react';
+import { Store, MessageCircle } from 'lucide-react';
 import { siteConfig, generarEnlaceWhatsApp } from '@/src/config/site';
 
 export default function Footer(): React.JSX.Element {
-  const enlaceWa = generarEnlaceWhatsApp(
-    `¡Hola ${siteConfig.nombreTienda}! Necesito asesoramiento sobre los productos.`
-  );
+  const enlaceWa = generarEnlaceWhatsApp('¡Hola! Necesito asesoramiento sobre los productos.');
 
   return (
     <footer className="bg-slate-900 text-slate-300 border-t border-slate-800 mt-16">
@@ -30,19 +27,19 @@ export default function Footer(): React.JSX.Element {
           {/* Cómo funciona */}
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-white mb-3">
-              ¿Cómo comprar?
+              ¿Cómo consultar?
             </h4>
             <ol className="text-xs text-slate-400 space-y-2 list-decimal list-inside">
-              <li>Elegí los productos y agregalos al pedido.</li>
-              <li>Revisá tu carrito y hacé clic en &quot;Confirmar Pedido&quot;.</li>
-              <li>Se abrirá WhatsApp con el detalle listo para coordinar pago y entrega.</li>
+              <li>Explorá el catálogo.</li>
+              <li>Agregá a tu consulta los productos que te interesen.</li>
+              <li>Enviá la consulta por WhatsApp y te confirmamos disponibilidad y precio vigente.</li>
             </ol>
           </div>
 
-          {/* Contacto y Enlaces */}
+          {/* Contacto */}
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-white mb-3">
-              Contacto y Gestión
+              Contacto
             </h4>
             <div className="space-y-2 text-xs">
               <a
@@ -54,22 +51,13 @@ export default function Footer(): React.JSX.Element {
                 <MessageCircle className="w-4 h-4" />
                 <span>Atención directa por WhatsApp</span>
               </a>
-              <div>
-                <Link
-                  href="/admin"
-                  className="inline-flex items-center gap-2 text-slate-400 hover:text-white transition-colors"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Panel de Administración CRUD</span>
-                </Link>
-              </div>
             </div>
           </div>
         </div>
 
         <div className="mt-8 pt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-slate-500">
-          <p>© {new Date().getFullYear()} {siteConfig.nombreTienda}. Todos los derechos reservados.</p>
-          <p>Desarrollado con Next.js y Tailwind CSS</p>
+          <p>© {new Date().getFullYear()} {siteConfig.nombreTienda}</p>
+          <p>Precios de referencia sujetos a confirmación</p>
         </div>
       </div>
     </footer>

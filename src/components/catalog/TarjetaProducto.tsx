@@ -5,7 +5,8 @@ import React, { useState } from 'react';
 import Image from 'next/image';
 import { ShoppingBag, Eye, Check, AlertCircle } from 'lucide-react';
 import type { Producto } from '@/src/types/producto';
-import { formatearMoneda } from '@/src/lib/formato';
+import { formatearPrecioReferencia } from '@/src/lib/formato';
+import { estaAgotado, maximoUnidades, controlaStock } from '@/src/lib/stock';
 import { useCart } from '@/src/context/CartContext';
 
 interface TarjetaProductoProps {
@@ -24,8 +25,8 @@ export default function TarjetaProducto({
   // Cantidad de este producto actualmente en el carrito
   const itemEnCarrito = items.find((i) => i.producto.id === producto.id);
   const cantidadEnCarrito = itemEnCarrito ? itemEnCarrito.cantidad : 0;
-  const sinStock = producto.stock <= 0;
-  const limiteAlcanzado = cantidadEnCarrito >= producto.stock;
+  const sinStock = estaAgotado(producto);
+  const limiteAlcanzado = cantidadEnCarrito >= maximoUnidades(producto);
 
   const handleAgregar = (e: React.MouseEvent): void => {
     e.stopPropagation();
@@ -47,7 +48,7 @@ export default function TarjetaProducto({
         {/* Contenedor de Imagen con Insignias */}
         <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-slate-50 border border-slate-100">
           <Image
-            src={errorImagen ? 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80' : producto.imagenUrl}
+            src={errorImagen || !producto.imagenUrl ? '/placeholder-producto.svg' : producto.imagenUrl}
             alt={producto.nombre}
             fill
             sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
@@ -65,6 +66,10 @@ export default function TarjetaProducto({
             {sinStock ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-700 px-2.5 py-0.5 text-[11px] font-semibold border border-red-200">
                 <AlertCircle className="w-3 h-3" /> Agotado
+              </span>
+            ) : !controlaStock(producto) ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-50 text-slate-600 px-2 py-0.5 text-[11px] font-medium border border-slate-200">
+                Consultar stock
               </span>
             ) : producto.stock <= 3 ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2.5 py-0.5 text-[11px] font-semibold border border-amber-200">
@@ -99,9 +104,9 @@ export default function TarjetaProducto({
       {/* Precio y Botón de Acción */}
       <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
         <div>
-          <span className="text-[11px] text-slate-400 block leading-none">Precio</span>
-          <span className="text-base sm:text-lg font-bold text-slate-950">
-            {formatearMoneda(producto.precio)}
+          <span className="text-[11px] text-slate-400 block leading-none">Precio ref.</span>
+          <span className={`text-base sm:text-lg font-bold ${producto.precio > 0 ? 'text-slate-950' : 'text-amber-700'}`}>
+            {formatearPrecioReferencia(producto.precio)}
           </span>
         </div>
 
@@ -124,7 +129,7 @@ export default function TarjetaProducto({
             type="button"
             disabled={sinStock || limiteAlcanzado}
             onClick={handleAgregar}
-            aria-label={`Agregar ${producto.nombre} al pedido`}
+            aria-label={`Agregar ${producto.nombre} a la consulta`}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
               sinStock || limiteAlcanzado
                 ? 'bg-slate-100 text-slate-400 cursor-not-allowed'

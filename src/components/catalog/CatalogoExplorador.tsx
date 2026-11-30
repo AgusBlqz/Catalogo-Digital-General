@@ -8,6 +8,7 @@ import SelectorCategorias from '@/src/components/catalog/SelectorCategorias';
 import TarjetaProducto from '@/src/components/catalog/TarjetaProducto';
 import ModalDetalleProducto from '@/src/components/catalog/ModalDetalleProducto';
 import { extraerCategorias } from '@/src/services/productos';
+import { estaAgotado } from '@/src/lib/stock';
 
 interface CatalogoExploradorProps {
   productosIniciales: Producto[];
@@ -52,7 +53,7 @@ export default function CatalogoExplorador({
 
     // Filtro solo con stock
     if (soloConStock) {
-      lista = lista.filter((p) => p.stock > 0);
+      lista = lista.filter((p) => !estaAgotado(p));
     }
 
     // Búsqueda por texto (nombre, marca, descripción, categoría)
@@ -73,7 +74,8 @@ export default function CatalogoExplorador({
         case 'destacados':
           return Number(b.destacado === true) - Number(a.destacado === true);
         case 'precio-asc':
-          return a.precio - b.precio;
+          // Los productos "A consultar" (precio 0) quedan al final
+          return (a.precio > 0 ? a.precio : Infinity) - (b.precio > 0 ? b.precio : Infinity) || 0;
         case 'precio-desc':
           return b.precio - a.precio;
         case 'nombre-asc':
@@ -188,6 +190,7 @@ export default function CatalogoExplorador({
 
       {/* Modal de Detalle */}
       <ModalDetalleProducto
+        key={productoSeleccionado?.id ?? 'sin-seleccion'}
         producto={productoSeleccionado}
         alCerrar={() => setProductoSeleccionado(null)}
       />

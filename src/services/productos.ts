@@ -4,7 +4,44 @@ import { productosIniciales } from "@/src/data/productos-ejemplo";
 import { siteConfig } from "@/src/config/site";
 import type { Producto } from "@/src/types/producto";
 
-const IMAGEN_DEFAULT = "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80";
+const IMAGEN_DEFAULT = "/placeholder-producto.svg";
+
+// Normaliza encabezados: minúsculas, sin acentos, sin espacios/guiones ("Descripción Corta" -> "descripcioncorta")
+function normalizarClave(valor: string = ""): string {
+  return valor
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[\s_\-.]/g, "")
+    .trim();
+}
+
+// Convierte enlaces comunes de Google Sheets a su URL de exportación CSV
+export function normalizarUrlGoogleSheets(url: string): string {
+  const limpia = url.trim();
+  if (!limpia) return "";
+
+  // Enlaces "Publicar en la web": aseguramos output=csv
+  if (/\/spreadsheets\/d\/e\//.test(limpia)) {
+    if (/output=csv/.test(limpia)) return limpia;
+    const base = limpia.replace(/\/pubhtml.*$/, "/pub").replace(/\?.*$/, "");
+    const gid = limpia.match(/[?&#]gid=(\d+)/)?.[1];
+    return `${base}?output=csv${gid ? `&gid=${gid}` : ""}`;
+  }
+
+  // Enlaces de edición/vista: /spreadsheets/d/{ID}/edit#gid=0
+  const id = limpia.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/)?.[1];
+  if (id && !/\/export\?/.test(limpia) && !/\/gviz\//.test(limpia)) {
+    const gid = limpia.match(/[?&#]gid=(\d+)/)?.[1];
+    return `https://docs.google.com/spreadsheets/d/${id}/export?format=csv${gid ? `&gid=${gid}` : ""}`;
+  }
+
+  return limpia;
+}
+
+function esVerdadero(valor: string): boolean {
+  return ["true", "si", "1", "x", "yes", "verdadero"].includes(normalizarClave(valor));
+}
 
 function limpiarCelda(valor: string = ""): string {
   return valor.trim().replace(/^"+|"+$/g, "").trim();
@@ -75,7 +112,7 @@ function parsearCsv(contenido: string): string[][] {
 
 function leerColumna(fila: Record<string, string>, ...nombres: string[]): string {
   for (const nombre of nombres) {
-    const val = fila[nombre.toLowerCase()];
+    const val = fila[normalizarClave(nombre)];
     if (val !== undefined && limpiarCelda(val).length > 0) {
       return limpiarCelda(val);
     }
@@ -84,10 +121,10 @@ function leerColumna(fila: Record<string, string>, ...nombres: string[]): string
 }
 
 function mapearCsvAProductos(contenido: string): Producto[] {
-  const filas = parsearCsv(contenido);
+  const filas = parsearCsv(contenido.replace(/^\uFEFF/, ""));
   if (filas.length < 2) return [];
 
-  const encabezados = filas[0].map((h) => limpiarCelda(h).toLowerCase());
+  const encabezados = filas[0].map((h) => normalizarClave(limpiarCelda(h)));
   const productos: Producto[] = [];
 
   for (const celdas of filas.slice(1)) {
@@ -101,17 +138,20 @@ function mapearCsvAProductos(contenido: string): Producto[] {
 
     if (!nombre) continue;
 
-    const precio = parsearNumero(leerColumna(fila, "precio", "valor", "costo"), 0);
-    const stock = Math.max(0, Math.floor(parsearNumero(leerColumna(fila, "stock", "cantidad", "disponibles"), 0)));
+    const precio = parsearNumero(leerColumna(fila, "precio", "precio_referencia", "precioreferencia", "valor"), 0);
+    // Si la celda de stock está vacía (o la columna no existe) no se controla stock: se consulta por WhatsApp
+    const stockTexto = leerColumna(fila, "stock", "cantidad", "disponibles");
+    const stockControlado = stockTexto !== "";
+    const stock = stockControlado ? Math.max(0, Math.floor(parsearNumero(stockTexto, 0))) : 0;
     const categoria = leerColumna(fila, "categoria", "rubro", "tipo") || "General";
     const subcategoria = leerColumna(fila, "subcategoria", "subrubro");
     const marca = leerColumna(fila, "marca", "fabricante");
     const descripcionCorta = leerColumna(fila, "descripcioncorta", "descripcion", "detalle");
     const descripcionLarga = leerColumna(fila, "descripcionlarga", "detallada", "notas");
     const imagenUrl = leerColumna(fila, "imagenurl", "imagen", "foto", "url") || IMAGEN_DEFAULT;
-    const disponibleTexto = leerColumna(fila, "disponible", "activo", "habilitado").toLowerCase();
-    const disponible = disponibleTexto === "" ? stock > 0 : disponibleTexto === "true" || disponibleTexto === "si" || disponibleTexto === "1";
-    const destacado = ["true", "si", "1"].includes(leerColumna(fila, "destacado", "bestseller").toLowerCase());
+    const disponibleTexto = leerColumna(fila, "disponible", "activo", "habilitado", "visible");
+    const disponible = disponibleTexto === "" ? true : esVerdadero(disponibleTexto);
+    const destacado = esVerdadero(leerColumna(fila, "destacado", "bestseller"));
 
     productos.push({
       id,
@@ -121,6 +161,7 @@ function mapearCsvAProductos(contenido: string): Producto[] {
       marca: marca || undefined,
       precio,
       stock,
+      stockControlado,
       disponible,
       destacado,
       descripcionCorta,
@@ -135,7 +176,7 @@ function mapearCsvAProductos(contenido: string): Producto[] {
 
 // Obtiene la lista completa de productos
 export async function obtenerProductos(): Promise<Producto[]> {
-  const urlCsv = siteConfig.urlCsvGoogleSheet.trim();
+  const urlCsv = normalizarUrlGoogleSheets(siteConfig.urlCsvGoogleSheet);
 
   if (!urlCsv) {
     return productosIniciales;
@@ -143,7 +184,7 @@ export async function obtenerProductos(): Promise<Producto[]> {
 
   try {
     const respuesta = await fetch(urlCsv, {
-      next: { revalidate: 60 }, // Revalida cada minuto
+      next: { revalidate: 30 }, // Revalida cada 30 segundos
     });
 
     if (!respuesta.ok) {

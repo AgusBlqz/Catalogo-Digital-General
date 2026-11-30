@@ -1,12 +1,20 @@
 'use client';
 
-// Drawer lateral interactivo para revisar el pedido y derivar a WhatsApp
+// Drawer lateral: lista de consulta que se envía por WhatsApp para confirmar disponibilidad y precio vigente
 import React, { useState } from 'react';
 import Image from 'next/image';
-import { X, Trash2, ShoppingBag, Plus, Minus, Send, ArrowRight } from 'lucide-react';
+import { X, Trash2, ShoppingBag, Plus, Minus, Send, ArrowRight, Info } from 'lucide-react';
 import { useCart } from '@/src/context/CartContext';
-import { formatearMoneda, armarMensajePedidoWhatsApp } from '@/src/lib/formato';
-import { generarEnlaceWhatsApp } from '@/src/config/site';
+import {
+  formatearMoneda,
+  formatearPrecioReferencia,
+  tienePrecio,
+  armarMensajeConsultaWhatsApp,
+} from '@/src/lib/formato';
+import { maximoUnidades, controlaStock } from '@/src/lib/stock';
+import { generarEnlaceWhatsApp, tieneWhatsAppConfigurado } from '@/src/config/site';
+
+const IMAGEN_FALLBACK = '/placeholder-producto.svg';
 
 export default function CarritoDrawer(): React.JSX.Element | null {
   const {
@@ -21,52 +29,24 @@ export default function CarritoDrawer(): React.JSX.Element | null {
   } = useCart();
 
   const [nombreCliente, setNombreCliente] = useState<string>('');
-  const [direccionEntrega, setDireccionEntrega] = useState<string>('');
   const [observaciones, setObservaciones] = useState<string>('');
-  const [enviando, setEnviando] = useState<boolean>(false);
+  const [imagenesConError, setImagenesConError] = useState<Record<string, boolean>>({});
 
   if (!abierto) return null;
 
-  const handleConfirmarPedido = async (): Promise<void> => {
+  const hayItemsSinPrecio = items.some((i) => !tienePrecio(i.producto.precio));
+  const whatsappConfigurado = tieneWhatsAppConfigurado();
+
+  const handleEnviarConsulta = (): void => {
     if (items.length === 0) return;
 
-    setEnviando(true);
-    try {
-      // 1. Armamos el mensaje detallado para WhatsApp
-      const mensaje = armarMensajePedidoWhatsApp(items, totalPrecio, {
-        nombreCliente,
-        direccionEntrega,
-        observaciones,
-      });
+    const mensaje = armarMensajeConsultaWhatsApp(items, totalPrecio, {
+      nombreCliente,
+      observaciones,
+    });
 
-      // 2. Registro opcional en el backend para descontar stock o guardar la orden
-      try {
-        await fetch('/api/pedidos', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            items,
-            total: totalPrecio,
-            cliente: {
-              nombre: nombreCliente,
-              direccion: direccionEntrega,
-              observaciones,
-            },
-          }),
-        });
-      } catch (err) {
-        console.warn('Registro de pedido en servidor local no bloqueante:', err);
-      }
-
-      // 3. Abrimos WhatsApp con el mensaje estructurado
-      const urlWa = generarEnlaceWhatsApp(mensaje);
-      window.open(urlWa, '_blank');
-
-      // 4. Cerramos el drawer
-      cerrarCarrito();
-    } finally {
-      setEnviando(false);
-    }
+    window.open(generarEnlaceWhatsApp(mensaje), '_blank', 'noopener,noreferrer');
+    cerrarCarrito();
   };
 
   return (
@@ -82,37 +62,37 @@ export default function CarritoDrawer(): React.JSX.Element | null {
         <aside
           role="dialog"
           aria-modal="true"
-          aria-label="Carrito de compras"
+          aria-label="Lista de consulta"
           className="w-screen max-w-md bg-white shadow-2xl flex flex-col justify-between"
         >
-          {/* Cabecera del Carrito */}
+          {/* Cabecera */}
           <div className="p-4 sm:p-5 border-b border-gray-100 flex items-center justify-between bg-slate-900 text-white">
             <div className="flex items-center gap-2.5">
               <ShoppingBag className="w-5 h-5 text-emerald-400" />
               <h2 className="text-base sm:text-lg font-semibold tracking-tight">
-                Tu Pedido ({totalUnidades} {totalUnidades === 1 ? 'artículo' : 'artículos'})
+                Tu consulta ({totalUnidades} {totalUnidades === 1 ? 'artículo' : 'artículos'})
               </h2>
             </div>
             <button
               type="button"
               onClick={cerrarCarrito}
-              aria-label="Cerrar pedido"
+              aria-label="Cerrar consulta"
               className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
 
-          {/* Cuerpo: Lista de productos o estado vacío */}
+          {/* Cuerpo: lista de productos o estado vacío */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
             {items.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center py-12 text-slate-500">
                 <div className="w-16 h-16 rounded-full bg-slate-100 flex items-center justify-center mb-3">
                   <ShoppingBag className="w-8 h-8 text-slate-400" />
                 </div>
-                <h3 className="text-base font-semibold text-slate-800">Tu carrito está vacío</h3>
+                <h3 className="text-base font-semibold text-slate-800">Tu lista de consulta está vacía</h3>
                 <p className="text-xs sm:text-sm text-slate-500 max-w-xs mt-1">
-                  Elegí los productos que más te gusten del catálogo y agregalos aquí para armar tu pedido.
+                  Agregá los productos que te interesen y después envianos la consulta por WhatsApp.
                 </p>
                 <button
                   type="button"
@@ -125,21 +105,24 @@ export default function CarritoDrawer(): React.JSX.Element | null {
             ) : (
               <div className="space-y-3.5 divide-y divide-slate-100">
                 {items.map((item) => {
-                  const maxAlcanzado = item.cantidad >= item.producto.stock;
+                  const maximo = maximoUnidades(item.producto);
+                  const maxAlcanzado = item.cantidad >= maximo;
+                  const conPrecio = tienePrecio(item.producto.precio);
                   return (
                     <div key={item.producto.id} className="pt-3.5 first:pt-0 flex gap-3 sm:gap-4 items-start">
                       {/* Miniatura */}
                       <div className="relative w-16 h-16 sm:w-20 sm:h-20 shrink-0 rounded-xl overflow-hidden bg-slate-50 border border-slate-100">
                         <Image
-                          src={item.producto.imagenUrl}
+                          src={imagenesConError[item.producto.id] ? IMAGEN_FALLBACK : item.producto.imagenUrl || IMAGEN_FALLBACK}
                           alt={item.producto.nombre}
                           fill
                           sizes="80px"
                           className="object-cover"
+                          onError={() => setImagenesConError((prev) => ({ ...prev, [item.producto.id]: true }))}
                         />
                       </div>
 
-                      {/* Info y Controles */}
+                      {/* Info y controles */}
                       <div className="flex-1 min-w-0">
                         <div className="flex justify-between items-start gap-2">
                           <div>
@@ -153,15 +136,18 @@ export default function CarritoDrawer(): React.JSX.Element | null {
                           <button
                             type="button"
                             onClick={() => eliminarProducto(item.producto.id)}
-                            aria-label={`Quitar ${item.producto.nombre} del carrito`}
+                            aria-label={`Quitar ${item.producto.nombre} de la consulta`}
                             className="text-slate-400 hover:text-red-500 p-1 transition-colors"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
 
-                        <p className="text-xs font-semibold text-slate-700 mt-0.5">
-                          {formatearMoneda(item.producto.precio)}
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Precio ref.:{' '}
+                          <span className={`font-semibold ${conPrecio ? 'text-slate-700' : 'text-amber-700'}`}>
+                            {formatearPrecioReferencia(item.producto.precio)}
+                          </span>
                         </p>
 
                         <div className="mt-2 flex items-center justify-between">
@@ -189,13 +175,15 @@ export default function CarritoDrawer(): React.JSX.Element | null {
                             </button>
                           </div>
 
-                          {/* Subtotal del item */}
-                          <span className="text-xs sm:text-sm font-bold text-slate-900">
-                            {formatearMoneda(item.producto.precio * item.cantidad)}
-                          </span>
+                          {/* Subtotal de referencia */}
+                          {conPrecio && (
+                            <span className="text-xs sm:text-sm font-bold text-slate-900">
+                              {formatearMoneda(item.producto.precio * item.cantidad)}
+                            </span>
+                          )}
                         </div>
 
-                        {maxAlcanzado && (
+                        {maxAlcanzado && controlaStock(item.producto) && (
                           <p className="text-[10px] text-amber-600 mt-1">
                             Límite de stock alcanzado ({item.producto.stock} disponibles)
                           </p>
@@ -208,10 +196,9 @@ export default function CarritoDrawer(): React.JSX.Element | null {
             )}
           </div>
 
-          {/* Pie: Formulario de contacto opcional y Botón de WhatsApp */}
+          {/* Pie: datos opcionales y envío por WhatsApp */}
           {items.length > 0 && (
             <div className="p-4 sm:p-5 border-t border-slate-100 bg-slate-50/70 space-y-3.5">
-              {/* Campos opcionales del cliente */}
               <div className="space-y-2 text-xs">
                 <div>
                   <label htmlFor="nombreCliente" className="block text-slate-600 font-medium mb-1">
@@ -222,54 +209,66 @@ export default function CarritoDrawer(): React.JSX.Element | null {
                     type="text"
                     value={nombreCliente}
                     onChange={(e) => setNombreCliente(e.target.value)}
-                    placeholder="Ej: Agustín"
+                    placeholder="Ej: Juan"
                     className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-800"
                   />
                 </div>
                 <div>
-                  <label htmlFor="direccionEntrega" className="block text-slate-600 font-medium mb-1">
-                    Dirección o notas (opcional):
+                  <label htmlFor="observaciones" className="block text-slate-600 font-medium mb-1">
+                    Consulta o comentario adicional (opcional):
                   </label>
-                  <input
-                    id="direccionEntrega"
-                    type="text"
-                    value={direccionEntrega}
-                    onChange={(e) => setDireccionEntrega(e.target.value)}
-                    placeholder="Ej: Av. Principal 123 o retiro en local"
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-800"
+                  <textarea
+                    id="observaciones"
+                    rows={2}
+                    value={observaciones}
+                    onChange={(e) => setObservaciones(e.target.value)}
+                    placeholder="Ej: ¿Hacen envíos a domicilio?"
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-800 resize-none"
                   />
                 </div>
               </div>
 
-              {/* Total acumulado */}
+              {/* Total estimado de referencia */}
               <div className="pt-2 border-t border-slate-200/80 flex items-baseline justify-between">
                 <span className="text-xs uppercase tracking-wider font-semibold text-slate-600">
-                  Total del Pedido
+                  Total estimado
                 </span>
                 <span className="text-xl sm:text-2xl font-bold text-slate-950">
-                  {formatearMoneda(totalPrecio)}
+                  {totalPrecio > 0 ? formatearMoneda(totalPrecio) : 'A consultar'}
                 </span>
               </div>
 
-              {/* Botón Principal: WhatsApp */}
+              <div className="flex gap-2 rounded-lg bg-amber-50 border border-amber-200/70 p-2.5 text-[11px] text-amber-800 leading-snug">
+                <Info className="w-4 h-4 shrink-0 mt-px" />
+                <p>
+                  Los precios son de referencia. Al enviar tu consulta te confirmamos disponibilidad y precio
+                  vigente por WhatsApp.
+                  {hayItemsSinPrecio && ' El total no incluye los productos "A consultar".'}
+                </p>
+              </div>
+
               <button
                 type="button"
-                onClick={handleConfirmarPedido}
-                disabled={enviando}
-                className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] transition-all flex items-center justify-center gap-2 shadow-sm hover:shadow-md cursor-pointer disabled:opacity-50"
+                onClick={handleEnviarConsulta}
+                className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] transition-all flex items-center justify-center gap-2 shadow-sm hover:shadow-md cursor-pointer"
               >
                 <Send className="w-4 h-4" />
-                {enviando ? 'Preparando pedido...' : 'Confirmar Pedido por WhatsApp'}
+                Consultar por WhatsApp
               </button>
 
-              <div className="flex justify-between items-center text-[11px] text-slate-500">
-                <span>Sin cargos de reserva previos</span>
+              {!whatsappConfigurado && (
+                <p className="text-[11px] text-red-600 text-center">
+                  No hay un número de WhatsApp configurado: vas a poder elegir el contacto manualmente.
+                </p>
+              )}
+
+              <div className="flex justify-end items-center text-[11px] text-slate-500">
                 <button
                   type="button"
                   onClick={vaciarCarrito}
                   className="text-slate-400 hover:text-red-500 underline transition-colors"
                 >
-                  Vaciar carrito
+                  Vaciar lista
                 </button>
               </div>
             </div>

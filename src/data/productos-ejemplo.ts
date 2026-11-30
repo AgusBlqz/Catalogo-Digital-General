@@ -120,5 +120,20 @@ export const productosIniciales: Producto[] = [
     descripcionLarga: "Fabricada en acero inoxidable 18/8 grado alimenticio. Tapón hermético a prueba de fugas y textura exterior con recubrimiento en polvo antideslizante.",
     imagenUrl: "https://images.unsplash.com/photo-1602143407151-7111542de6e8?auto=format&fit=crop&w=600&q=80",
     sku: "ACC-BOT-008"
+  },
+  {
+    id: "prod-009",
+    nombre: "Silla de Escritorio Ergonómica",
+    categoria: "Hogar",
+    subcategoria: "Muebles",
+    precio: 0,
+    stock: 0,
+    stockControlado: false,
+    disponible: true,
+    destacado: false,
+    descripcionCorta: "Ejemplo de producto sin precio ni stock cargados: se consulta por WhatsApp.",
+    descripcionLarga: "Respaldo de malla transpirable, apoyo lumbar regulable y altura ajustable. Precio y disponibilidad a confirmar.",
+    imagenUrl: "",
+    sku: "HOG-SIL-009"
   }
 ];

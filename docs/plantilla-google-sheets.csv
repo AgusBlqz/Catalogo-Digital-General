@@ -1,0 +1,6 @@
+id,nombre,categoria,marca,precio,stock,disponible,destacado,descripcionCorta,descripcionLarga,imagenUrl,sku
+P001,Producto de ejemplo con precio y stock,General,,15000,10,si,si,Descripción breve que se ve en la tarjeta.,Descripción completa que se ve al abrir el detalle del producto.,,P001
+P002,Producto sin precio cargado,General,,,5,si,no,Se mostrará como "A consultar".,,,P002
+P003,Producto sin control de stock,Otra categoría,,8500,,si,no,Stock vacío: se puede consultar disponibilidad por WhatsApp.,,,P003
+P004,Producto agotado,Otra categoría,,12000,0,si,no,Stock 0: se muestra como agotado.,,,P004
+P005,Producto oculto,General,,9900,3,no,no,disponible = no: no se muestra en el catálogo.,,,P005
