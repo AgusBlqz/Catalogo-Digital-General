@@ -21,13 +21,11 @@ export default function RootLayout({
 }): React.JSX.Element {
   return (
     <html lang="es">
-      <body className="flex flex-col min-h-screen bg-slate-50 text-slate-900">
+      <body className="flex flex-col min-h-screen bg-[#f6f7f9] text-slate-900">
         <CartProvider>
           <Navbar />
           <CarritoDrawer />
-          <div className="flex-1">
-            {children}
-          </div>
+          <div className="flex-1">{children}</div>
           <Footer />
         </CartProvider>
       </body>

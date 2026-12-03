@@ -1,156 +1,379 @@
 'use client';
 
-// Contexto global del Carrito de Compras para el Catálogo Web General
-import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
+// Contexto global del Carrito de Compras con almacenamiento sincronizado y reconciliación
+
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { ItemCarrito, Producto } from '@/src/types/producto';
+import { normalizarImagenUrl } from '@/src/lib/validacion';
+
+const STORAGE_KEY = 'catalogo_carrito_v1';
+
+interface CartStoreState {
+  items: ItemCarrito[];
+  avisoReconciliacion: string | null;
+}
+
+const SERVER_SNAPSHOT: CartStoreState = {
+  items: [],
+  avisoReconciliacion: null,
+};
+
+let storeState: CartStoreState | null = null;
+const listeners = new Set<() => void>();
+
+function emitirCambio(): void {
+  listeners.forEach((listener) => listener());
+}
+
+function guardarEnStorage(items: ItemCarrito[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  } catch (e) {
+    console.error('Error al guardar el carrito en localStorage:', e);
+  }
+}
+
+function sanitizarItemsCargados(crudo: unknown): ItemCarrito[] {
+  if (!Array.isArray(crudo)) return [];
+  const validos: ItemCarrito[] = [];
+
+  for (const entrada of crudo) {
+    if (!entrada || typeof entrada !== 'object') continue;
+    const item = entrada as Partial<ItemCarrito>;
+    const prod = item.producto;
+    const cantidad = Number(item.cantidad);
+
+    if (
+      !prod ||
+      typeof prod.id !== 'string' ||
+      !prod.id.trim() ||
+      !Number.isInteger(cantidad) ||
+      cantidad <= 0
+    ) {
+      continue;
+    }
+
+    validos.push({
+      producto: {
+        ...prod,
+        imagenUrl: normalizarImagenUrl(prod.imagenUrl),
+      },
+      cantidad,
+    });
+  }
+
+  return validos;
+}
+
+function asegurarStoreInicializado(): CartStoreState {
+  if (storeState) return storeState;
+
+  let itemsIniciales: ItemCarrito[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const guardado = window.localStorage.getItem(STORAGE_KEY);
+      if (guardado) {
+        itemsIniciales = sanitizarItemsCargados(JSON.parse(guardado));
+      }
+    } catch (e) {
+      console.error('Error al leer el carrito de localStorage:', e);
+    }
+  }
+
+  storeState = {
+    items: itemsIniciales,
+    avisoReconciliacion: null,
+  };
+  return storeState;
+}
+
+function subscribeCart(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getCartSnapshot(): CartStoreState {
+  return asegurarStoreInicializado();
+}
+
+function getCartServerSnapshot(): CartStoreState {
+  return SERVER_SNAPSHOT;
+}
+
+function actualizarItemsStore(
+  nuevosItems: ItemCarrito[],
+  aviso?: string | null
+): void {
+  const actual = asegurarStoreInicializado();
+  storeState = {
+    items: nuevosItems,
+    avisoReconciliacion: aviso !== undefined ? aviso : actual.avisoReconciliacion,
+  };
+  guardarEnStorage(nuevosItems);
+  emitirCambio();
+}
 
 interface CartContextType {
   items: ItemCarrito[];
   abierto: boolean;
   totalUnidades: number;
   totalPrecio: number;
+  avisoReconciliacion: string | null;
+  limpiarAvisoReconciliacion: () => void;
   abrirCarrito: () => void;
   cerrarCarrito: () => void;
   alternarCarrito: () => void;
-  agregarProducto: (producto: Producto, cantidad?: number) => { exito: boolean; mensaje?: string };
+  agregarProducto: (
+    producto: Producto,
+    cantidad?: number
+  ) => { exito: boolean; mensaje?: string };
   actualizarCantidad: (productoId: string, cantidad: number) => void;
   eliminarProducto: (productoId: string) => void;
   vaciarCarrito: () => void;
+  reconciliarConCatalogo: (productosCatalogo: Producto[]) => void;
 }
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
-const STORAGE_KEY = 'catalogo_carrito_v1';
-
-export function CartProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
-  const [items, setItems] = useState<ItemCarrito[]>([]);
+export function CartProvider({
+  children,
+}: {
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const estado = useSyncExternalStore(
+    subscribeCart,
+    getCartSnapshot,
+    getCartServerSnapshot
+  );
   const [abierto, setAbierto] = useState<boolean>(false);
-  const [montado, setMontado] = useState<boolean>(false);
 
-  // Carga inicial segura desde localStorage (solo en cliente)
-  useEffect(() => {
-    try {
-      const guardado = localStorage.getItem(STORAGE_KEY);
-      if (guardado) {
-        const parseado = JSON.parse(guardado);
-        if (Array.isArray(parseado)) {
-          setItems(parseado);
-        }
-      }
-    } catch (e) {
-      console.error('Error al leer el carrito de localStorage:', e);
-    }
-    setMontado(true);
+  const abrirCarrito = useCallback((): void => setAbierto(true), []);
+  const cerrarCarrito = useCallback((): void => setAbierto(false), []);
+  const alternarCarrito = useCallback((): void => setAbierto((prev) => !prev), []);
+
+  const limpiarAvisoReconciliacion = useCallback((): void => {
+    const actual = asegurarStoreInicializado();
+    if (actual.avisoReconciliacion === null) return;
+    storeState = { ...actual, avisoReconciliacion: null };
+    emitirCambio();
   }, []);
 
-  // Guarda en localStorage cuando cambian los items
-  useEffect(() => {
-    if (!montado) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-    } catch (e) {
-      console.error('Error al guardar el carrito:', e);
-    }
-  }, [items, montado]);
+  const agregarProducto = useCallback(
+    (producto: Producto, cantidad: number = 1): { exito: boolean; mensaje?: string } => {
+      if (!producto.disponible) {
+        return {
+          exito: false,
+          mensaje: 'Este producto no está disponible para la venta.',
+        };
+      }
 
-  const abrirCarrito = (): void => setAbierto(true);
-  const cerrarCarrito = (): void => setAbierto(false);
-  const alternarCarrito = (): void => setAbierto((prev) => !prev);
+      if (!Number.isInteger(cantidad) || cantidad <= 0) {
+        return {
+          exito: false,
+          mensaje: 'La cantidad debe ser un número entero positivo.',
+        };
+      }
 
-  const agregarProducto = (
-    producto: Producto,
-    cantidad: number = 1
-  ): { exito: boolean; mensaje?: string } => {
-    if (producto.stock <= 0) {
-      return { exito: false, mensaje: 'Producto sin stock disponible' };
-    }
+      if (producto.stock <= 0) {
+        return { exito: false, mensaje: 'Producto sin stock disponible.' };
+      }
 
-    let resultado = { exito: true, mensaje: undefined as string | undefined };
-
-    setItems((prevItems) => {
-      const existente = prevItems.find((item) => item.producto.id === producto.id);
+      const actual = asegurarStoreInicializado().items;
+      const existente = actual.find((item) => item.producto.id === producto.id);
       const cantidadActual = existente ? existente.cantidad : 0;
       const nuevaCantidad = cantidadActual + cantidad;
 
       if (nuevaCantidad > producto.stock) {
-        resultado = {
+        return {
           exito: false,
           mensaje: `Solo hay ${producto.stock} unidades disponibles de este producto.`,
         };
-        return prevItems;
       }
 
-      if (existente) {
-        return prevItems.map((item) =>
-          item.producto.id === producto.id
-            ? { ...item, cantidad: nuevaCantidad }
-            : item
+      const productoNormalizado: Producto = {
+        ...producto,
+        imagenUrl: normalizarImagenUrl(producto.imagenUrl),
+      };
+
+      const siguientes = existente
+        ? actual.map((item) =>
+            item.producto.id === producto.id
+              ? { producto: productoNormalizado, cantidad: nuevaCantidad }
+              : item
+          )
+        : [...actual, { producto: productoNormalizado, cantidad }];
+
+      actualizarItemsStore(siguientes);
+      setAbierto(true);
+      return { exito: true };
+    },
+    []
+  );
+
+  const eliminarProducto = useCallback((productoId: string): void => {
+    const actual = asegurarStoreInicializado().items;
+    const siguientes = actual.filter((item) => item.producto.id !== productoId);
+    if (siguientes.length === actual.length) return;
+    actualizarItemsStore(siguientes);
+  }, []);
+
+  const actualizarCantidad = useCallback(
+    (productoId: string, cantidad: number): void => {
+      if (!Number.isInteger(cantidad) || cantidad <= 0) {
+        eliminarProducto(productoId);
+        return;
+      }
+
+      const actual = asegurarStoreInicializado().items;
+      const existente = actual.find((item) => item.producto.id === productoId);
+      if (!existente) return;
+
+      const maxStock = existente.producto.stock;
+      if (maxStock <= 0 || !existente.producto.disponible) {
+        eliminarProducto(productoId);
+        return;
+      }
+
+      const cantidadAjustada = Math.min(cantidad, maxStock);
+      if (cantidadAjustada <= 0) {
+        eliminarProducto(productoId);
+        return;
+      }
+
+      const siguientes = actual.map((item) =>
+        item.producto.id === productoId
+          ? { ...item, cantidad: cantidadAjustada }
+          : item
+      );
+      actualizarItemsStore(siguientes);
+    },
+    [eliminarProducto]
+  );
+
+  const vaciarCarrito = useCallback((): void => {
+    actualizarItemsStore([]);
+  }, []);
+
+  const reconciliarConCatalogo = useCallback((productosCatalogo: Producto[]): void => {
+    const actual = asegurarStoreInicializado();
+    if (actual.items.length === 0) return;
+
+    const mapa = new Map(productosCatalogo.map((p) => [p.id, p]));
+    const cambios: string[] = [];
+    const siguientes: ItemCarrito[] = [];
+    let huboCambioEstructura = false;
+
+    for (const item of actual.items) {
+      const real = mapa.get(item.producto.id);
+      if (!real || !real.disponible || real.stock <= 0) {
+        huboCambioEstructura = true;
+        cambios.push(`Se quitó "${item.producto.nombre}" (sin stock o no disponible)`);
+        continue;
+      }
+
+      const cantidadNueva = Math.min(item.cantidad, real.stock);
+      if (cantidadNueva !== item.cantidad) {
+        huboCambioEstructura = true;
+        cambios.push(
+          `Se ajustó "${real.nombre}" a ${cantidadNueva} u. por stock vigente`
         );
       }
 
-      return [...prevItems, { producto, cantidad }];
-    });
+      if (real.precio !== item.producto.precio) {
+        huboCambioEstructura = true;
+        cambios.push(`Se actualizó el precio de "${real.nombre}"`);
+      }
 
-    if (resultado.exito) {
-      setAbierto(true); // Abre el carrito para dar confirmación visual inmediata
+      const imgReal = normalizarImagenUrl(real.imagenUrl);
+      if (
+        real.nombre !== item.producto.nombre ||
+        real.stock !== item.producto.stock ||
+        imgReal !== item.producto.imagenUrl ||
+        real.sku !== item.producto.sku ||
+        real.categoria !== item.producto.categoria
+      ) {
+        huboCambioEstructura = true;
+      }
+
+      siguientes.push({
+        producto: {
+          ...real,
+          imagenUrl: imgReal,
+        },
+        cantidad: cantidadNueva,
+      });
     }
 
-    return resultado;
-  };
+    if (!huboCambioEstructura) return;
 
-  const actualizarCantidad = (productoId: string, cantidad: number): void => {
-    if (cantidad <= 0) {
-      eliminarProducto(productoId);
-      return;
-    }
+    const mensaje =
+      cambios.length > 0
+        ? `Actualizamos tu pedido según el inventario vigente: ${cambios.join('; ')}.`
+        : actual.avisoReconciliacion;
 
-    setItems((prevItems) =>
-      prevItems.map((item) => {
-        if (item.producto.id === productoId) {
-          const maxStock = item.producto.stock;
-          const cantidadAjustada = Math.min(cantidad, maxStock);
-          return { ...item, cantidad: cantidadAjustada };
-        }
-        return item;
-      })
-    );
-  };
+    actualizarItemsStore(siguientes, mensaje);
+  }, []);
 
-  const eliminarProducto = (productoId: string): void => {
-    setItems((prevItems) => prevItems.filter((item) => item.producto.id !== productoId));
-  };
-
-  const vaciarCarrito = (): void => {
-    setItems([]);
-  };
-
-  const totalUnidades = useMemo(() => {
-    return items.reduce((acc, item) => acc + item.cantidad, 0);
-  }, [items]);
-
-  const totalPrecio = useMemo(() => {
-    return items.reduce((acc, item) => acc + item.producto.precio * item.cantidad, 0);
-  }, [items]);
-
-  return (
-    <CartContext.Provider
-      value={{
-        items,
-        abierto,
-        totalUnidades,
-        totalPrecio,
-        abrirCarrito,
-        cerrarCarrito,
-        alternarCarrito,
-        agregarProducto,
-        actualizarCantidad,
-        eliminarProducto,
-        vaciarCarrito,
-      }}
-    >
-      {children}
-    </CartContext.Provider>
+  const totalUnidades = useMemo(
+    () => estado.items.reduce((acc, item) => acc + item.cantidad, 0),
+    [estado.items]
   );
+
+  const totalPrecio = useMemo(
+    () =>
+      estado.items.reduce(
+        (acc, item) => acc + item.producto.precio * item.cantidad,
+        0
+      ),
+    [estado.items]
+  );
+
+  const valor = useMemo<CartContextType>(
+    () => ({
+      items: estado.items,
+      abierto,
+      totalUnidades,
+      totalPrecio,
+      avisoReconciliacion: estado.avisoReconciliacion,
+      limpiarAvisoReconciliacion,
+      abrirCarrito,
+      cerrarCarrito,
+      alternarCarrito,
+      agregarProducto,
+      actualizarCantidad,
+      eliminarProducto,
+      vaciarCarrito,
+      reconciliarConCatalogo,
+    }),
+    [
+      estado.items,
+      estado.avisoReconciliacion,
+      abierto,
+      totalUnidades,
+      totalPrecio,
+      limpiarAvisoReconciliacion,
+      abrirCarrito,
+      cerrarCarrito,
+      alternarCarrito,
+      agregarProducto,
+      actualizarCantidad,
+      eliminarProducto,
+      vaciarCarrito,
+      reconciliarConCatalogo,
+    ]
+  );
+
+  return <CartContext.Provider value={valor}>{children}</CartContext.Provider>;
 }
 
 export function useCart(): CartContextType {

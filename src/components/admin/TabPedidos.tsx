@@ -1,0 +1,436 @@
+'use client';
+
+// Pestaña de gestión de pedidos: filtros, detalle de ítems, confirmar (descuenta stock) y cancelar
+
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  XCircle,
+  Clock,
+  ClipboardList,
+  AlertTriangle,
+  Search,
+} from 'lucide-react';
+import type {
+  DetalleFaltanteStock,
+  EstadoPedido,
+  Pedido,
+} from '@/src/types/producto';
+import { formatearFechaHora, formatearMoneda } from '@/src/lib/formato';
+import { normalizarTextoBusqueda } from '@/src/lib/validacion';
+
+interface TabPedidosProps {
+  pedidos: Pedido[];
+  alRecargarTodo: () => Promise<void>;
+  alExito: (mensaje: string) => void;
+  alError: (mensaje: string) => void;
+}
+
+type FiltroEstado = 'Todos' | EstadoPedido;
+
+export default function TabPedidos({
+  pedidos,
+  alRecargarTodo,
+  alExito,
+  alError,
+}: TabPedidosProps): React.JSX.Element {
+  const [filtroEstado, setFiltroEstado] = useState<FiltroEstado>('Todos');
+  const [busqueda, setBusqueda] = useState<string>('');
+  const [procesandoId, setProcesandoId] = useState<string | null>(null);
+  const [faltantesPorPedido, setFaltantesPorPedido] = useState<
+    Record<string, { mensaje: string; faltantes: DetalleFaltanteStock[] }>
+  >({});
+  const [pedidoACancelarConfirmado, setPedidoACancelarConfirmado] =
+    useState<Pedido | null>(null);
+
+  const conteos = useMemo(() => {
+    let pend = 0;
+    let conf = 0;
+    let canc = 0;
+    for (const p of pedidos) {
+      if (p.estado === 'Pendiente') pend++;
+      else if (p.estado === 'Confirmado') conf++;
+      else canc++;
+    }
+    return {
+      Todos: pedidos.length,
+      Pendiente: pend,
+      Confirmado: conf,
+      Cancelado: canc,
+    };
+  }, [pedidos]);
+
+  const pedidosFiltrados = useMemo(() => {
+    const q = normalizarTextoBusqueda(busqueda);
+    return pedidos.filter((p) => {
+      if (filtroEstado !== 'Todos' && p.estado !== filtroEstado) return false;
+      if (q) {
+        const coincideId = normalizarTextoBusqueda(p.id).includes(q);
+        const coincideNombre = normalizarTextoBusqueda(p.cliente.nombre).includes(q);
+        if (!coincideId && !coincideNombre) return false;
+      }
+      return true;
+    });
+  }, [pedidos, filtroEstado, busqueda]);
+
+  const ejecutarAccionPedido = async (
+    id: string,
+    accion: 'confirmar' | 'cancelar'
+  ): Promise<void> => {
+    if (procesandoId) return;
+    setProcesandoId(id);
+    setFaltantesPorPedido((prev) => {
+      const copia = { ...prev };
+      delete copia[id];
+      return copia;
+    });
+
+    try {
+      const res = await fetch(`/api/pedidos/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        exito?: boolean;
+        mensaje?: string;
+        faltantes?: DetalleFaltanteStock[];
+      };
+
+      if (!res.ok || !data.exito) {
+        if (Array.isArray(data.faltantes) && data.faltantes.length > 0) {
+          setFaltantesPorPedido((prev) => ({
+            ...prev,
+            [id]: {
+              mensaje:
+                data.mensaje ||
+                'Stock insuficiente para confirmar este pedido.',
+              faltantes: data.faltantes!,
+            },
+          }));
+        } else {
+          alError(data.mensaje || 'No se pudo actualizar el pedido.');
+        }
+        return;
+      }
+
+      setPedidoACancelarConfirmado(null);
+      await alRecargarTodo();
+      alExito(
+        data.mensaje ||
+          (accion === 'confirmar'
+            ? `Pedido ${id} confirmado y stock descontado.`
+            : `Pedido ${id} cancelado.`)
+      );
+    } catch {
+      alError('Error de conexión al actualizar el pedido.');
+    } finally {
+      setProcesandoId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Filtros */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(['Todos', 'Pendiente', 'Confirmado', 'Cancelado'] as FiltroEstado[]).map(
+            (est) => {
+              const activo = filtroEstado === est;
+              return (
+                <button
+                  key={est}
+                  type="button"
+                  onClick={() => setFiltroEstado(est)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                    activo
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-[#f6f7f9] text-slate-600 hover:bg-slate-200/70'
+                  }`}
+                >
+                  <span>{est}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[11px] tabular-nums ${
+                      activo
+                        ? 'bg-slate-700 text-slate-200'
+                        : 'bg-white text-slate-500'
+                    }`}
+                  >
+                    {conteos[est]}
+                  </span>
+                </button>
+              );
+            }
+          )}
+        </div>
+
+        <div className="relative w-full md:w-72">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            placeholder="Buscar por código (PED-...) o cliente"
+            className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-[#f6f7f9] border border-slate-200 rounded-xl focus:outline-none focus:border-slate-800"
+          />
+        </div>
+      </div>
+
+      {/* Listado */}
+      {pedidosFiltrados.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-500">
+          <ClipboardList className="w-10 h-10 mx-auto mb-2 text-slate-300" />
+          <p className="text-sm font-semibold text-slate-700">
+            No hay pedidos registrados con ese filtro
+          </p>
+          <p className="text-xs text-slate-400 mt-1">
+            Los pedidos enviados desde el carrito del catálogo aparecerán aquí automáticamente.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {pedidosFiltrados.map((ped) => {
+            const errorFaltante = faltantesPorPedido[ped.id];
+            const estaProcesando = procesandoId === ped.id;
+
+            return (
+              <article
+                key={ped.id}
+                className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-mono text-base font-bold text-slate-950">
+                        {ped.id}
+                      </span>
+
+                      {ped.estado === 'Pendiente' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-900 border border-amber-200">
+                          <Clock className="w-3.5 h-3.5" /> Pendiente
+                        </span>
+                      )}
+                      {ped.estado === 'Confirmado' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-50 text-teal-800 border border-teal-200">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Confirmado
+                        </span>
+                      )}
+                      {ped.estado === 'Cancelado' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                          <XCircle className="w-3.5 h-3.5" /> Cancelado
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+                      <span>Creado: {formatearFechaHora(ped.fechaCreacion)}</span>
+                      {ped.fechaConfirmacion && (
+                        <span>
+                          Confirmado: {formatearFechaHora(ped.fechaConfirmacion)}
+                        </span>
+                      )}
+                      {ped.fechaCancelacion && (
+                        <span>
+                          Cancelado: {formatearFechaHora(ped.fechaCancelacion)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-left sm:text-right">
+                    <span className="block text-[11px] text-slate-500">Total</span>
+                    <span className="text-xl font-bold text-slate-950 tabular-nums">
+                      {formatearMoneda(ped.total)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Datos del cliente */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs bg-[#f6f7f9] rounded-xl p-3 border border-slate-100">
+                  <div>
+                    <span className="text-slate-500">Cliente: </span>
+                    <strong className="text-slate-900">{ped.cliente.nombre}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Entrega: </span>
+                    <span className="text-slate-800">
+                      {ped.cliente.direccion || 'No especificada'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Notas: </span>
+                    <span className="text-slate-800">
+                      {ped.cliente.observaciones || 'Sin observaciones'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Detalle de productos */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="text-slate-500 border-b border-slate-100">
+                      <tr>
+                        <th className="py-1.5 pr-3 font-medium">Producto</th>
+                        <th className="py-1.5 px-3 font-medium text-right">Cant.</th>
+                        <th className="py-1.5 px-3 font-medium text-right">
+                          Precio u.
+                        </th>
+                        <th className="py-1.5 pl-3 font-medium text-right">
+                          Subtotal
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {ped.items.map((item, idx) => (
+                        <tr key={`${item.productoId}-${idx}`}>
+                          <td className="py-2 pr-3">
+                            <span className="font-medium text-slate-900">
+                              {item.nombre}
+                            </span>
+                            {item.sku && (
+                              <span className="ml-2 font-mono text-[11px] text-slate-500">
+                                {item.sku}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums font-semibold">
+                            {item.cantidad}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums text-slate-600">
+                            {formatearMoneda(item.precioUnitario)}
+                          </td>
+                          <td className="py-2 pl-3 text-right tabular-nums font-semibold text-slate-900">
+                            {formatearMoneda(item.subtotal)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Error de stock al confirmar */}
+                {errorFaltante && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 space-y-1.5">
+                    <div className="flex items-start gap-2 font-semibold">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{errorFaltante.mensaje}</span>
+                    </div>
+                    <ul className="list-disc list-inside pl-1 text-rose-800">
+                      {errorFaltante.faltantes.map((f) => (
+                        <li key={f.productoId}>
+                          <strong>{f.nombre}:</strong> {f.motivo}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Botones de transición */}
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                  {ped.estado === 'Pendiente' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={estaProcesando}
+                        onClick={() => ejecutarAccionPedido(ped.id, 'cancelar')}
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Cancelar pedido
+                      </button>
+                      <button
+                        type="button"
+                        disabled={estaProcesando}
+                        onClick={() => ejecutarAccionPedido(ped.id, 'confirmar')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-teal-700 hover:bg-teal-800 text-white transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {estaProcesando
+                            ? 'Confirmando...'
+                            : 'Confirmar compra y descontar stock'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+
+                  {ped.estado === 'Confirmado' && (
+                    <button
+                      type="button"
+                      disabled={estaProcesando}
+                      onClick={() => setPedidoACancelarConfirmado(ped)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>Cancelar pedido y reponer stock</span>
+                    </button>
+                  )}
+
+                  {ped.estado === 'Cancelado' && (
+                    <span className="text-xs text-slate-400">
+                      Estado final cerrado
+                    </span>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Modal de confirmación para cancelar un pedido ya Confirmado */}
+      {pedidoACancelarConfirmado && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            onClick={() =>
+              !procesandoId && setPedidoACancelarConfirmado(null)
+            }
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirmar cancelación de pedido confirmado"
+            className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl p-6 z-10 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-amber-700" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-slate-950">
+                  Cancelar pedido confirmado {pedidoACancelarConfirmado.id}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Este pedido ya había descontado existencias. Al cancelarlo, se repondrán automáticamente las unidades de sus productos al stock actual y el pedido quedará cerrado de forma irreversible.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={Boolean(procesandoId)}
+                onClick={() => setPedidoACancelarConfirmado(null)}
+                className="px-4 py-2 rounded-xl text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Volver
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(procesandoId)}
+                onClick={() =>
+                  ejecutarAccionPedido(pedidoACancelarConfirmado.id, 'cancelar')
+                }
+                className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {procesandoId ? 'Cancelando...' : 'Sí, cancelar y reponer stock'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

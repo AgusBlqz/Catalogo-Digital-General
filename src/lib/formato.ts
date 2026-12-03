@@ -1,7 +1,7 @@
-// Utilidades de formateo para el catálogo web
+// Utilidades de formateo para el catálogo web y mensajes de WhatsApp
 
 import { siteConfig } from "@/src/config/site";
-import type { ItemCarrito, DatosPedido } from "@/src/types/producto";
+import type { DatosPedido, ItemCarrito, ItemPedido, Pedido } from "@/src/types/producto";
 
 // Formatea un importe numérico en formato de moneda local (ARS por defecto)
 export function formatearMoneda(monto: number): string {
@@ -9,31 +9,51 @@ export function formatearMoneda(monto: number): string {
     return new Intl.NumberFormat("es-AR", {
       style: "currency",
       currency: siteConfig.monedaCodigo || "ARS",
-      maximumFractionDigits: 0,
+      maximumFractionDigits: Number.isInteger(monto) ? 0 : 2,
     }).format(monto);
   } catch {
     return `${siteConfig.monedaSimbolo} ${monto.toLocaleString("es-AR")}`;
   }
 }
 
-// Genera el mensaje de WhatsApp para el pedido consolidado del carrito
-export function armarMensajePedidoWhatsApp(
-  items: ItemCarrito[],
+export function formatearFechaHora(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat("es-AR", {
+      dateStyle: "short",
+      timeStyle: "short",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+type LineaMensaje = {
+  nombre: string;
+  sku?: string;
+  precioUnitario: number;
+  cantidad: number;
+  subtotal: number;
+};
+
+function construirLineasMensajePedido(
+  lineasItems: LineaMensaje[],
   total: number,
-  datos?: DatosPedido
+  datos?: DatosPedido,
+  codigoPedido?: string
 ): string {
   const lineas: string[] = [];
 
-  lineas.push(`🛒 *¡Hola ${siteConfig.nombreTienda}! Quiero hacer un pedido:*`);
+  lineas.push(`🛒 *¡Hola ${siteConfig.nombreTienda}! Quiero confirmar mi pedido:*`);
+  if (codigoPedido) {
+    lineas.push(`🧾 *Código de pedido:* ${codigoPedido}`);
+  }
   lineas.push("");
 
-  items.forEach((item, index) => {
-    const subtotal = item.producto.precio * item.cantidad;
+  lineasItems.forEach((item, index) => {
+    const sufijoSku = item.sku ? ` [SKU: ${item.sku}]` : "";
+    lineas.push(`${index + 1}. *${item.nombre}*${sufijoSku}`);
     lineas.push(
-      `${index + 1}. *${item.producto.nombre}* (${item.producto.categoria})`
-    );
-    lineas.push(
-      `   Cantidad: ${item.cantidad} x ${formatearMoneda(item.producto.precio)} = ${formatearMoneda(subtotal)}`
+      `   Cantidad: ${item.cantidad} x ${formatearMoneda(item.precioUnitario)} = ${formatearMoneda(item.subtotal)}`
     );
   });
 
@@ -45,11 +65,7 @@ export function armarMensajePedidoWhatsApp(
   }
 
   if (datos?.direccionEntrega?.trim()) {
-    lineas.push(`📍 *Dirección de entrega:* ${datos.direccionEntrega.trim()}`);
-  }
-
-  if (datos?.metodoPago?.trim()) {
-    lineas.push(`💳 *Preferencia de pago:* ${datos.metodoPago.trim()}`);
+    lineas.push(`📍 *Dirección / Entrega:* ${datos.direccionEntrega.trim()}`);
   }
 
   if (datos?.observaciones?.trim()) {
@@ -57,9 +73,51 @@ export function armarMensajePedidoWhatsApp(
   }
 
   lineas.push("");
-  lineas.push("¿Tienen disponibilidad y me confirman los pasos para coordinar la entrega?");
+  lineas.push("Quedo a la espera de la confirmación de stock y coordinación de entrega.");
 
   return lineas.join("\n");
+}
+
+// Genera el mensaje de WhatsApp desde items de carrito o ítems de pedido con código opcional
+export function armarMensajePedidoWhatsApp(
+  items: Array<ItemCarrito | ItemPedido>,
+  total: number,
+  datos?: DatosPedido,
+  codigoPedido?: string
+): string {
+  const normalizados: LineaMensaje[] = items.map((item) => {
+    if ("producto" in item) {
+      return {
+        nombre: item.producto.nombre,
+        sku: item.producto.sku,
+        precioUnitario: item.producto.precio,
+        cantidad: item.cantidad,
+        subtotal: item.producto.precio * item.cantidad,
+      };
+    }
+    return {
+      nombre: item.nombre,
+      sku: item.sku,
+      precioUnitario: item.precioUnitario,
+      cantidad: item.cantidad,
+      subtotal: item.subtotal,
+    };
+  });
+
+  return construirLineasMensajePedido(normalizados, total, datos, codigoPedido);
+}
+
+export function armarMensajeDesdePedido(pedido: Pedido): string {
+  return armarMensajePedidoWhatsApp(
+    pedido.items,
+    pedido.total,
+    {
+      nombreCliente: pedido.cliente.nombre,
+      direccionEntrega: pedido.cliente.direccion,
+      observaciones: pedido.cliente.observaciones,
+    },
+    pedido.id
+  );
 }
 
 // Genera un mensaje de consulta rápida para un producto individual

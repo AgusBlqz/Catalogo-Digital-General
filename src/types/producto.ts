@@ -1,20 +1,20 @@
-// Definición de tipos para el Catálogo Web General
+// Definición de tipos del dominio para el Catálogo Web General
 
 export interface Producto {
   id: string;
   nombre: string;
-  categoria: string;          // Ej: "Indumentaria", "Calzado", "Electrónica", "Perfumes", etc.
-  subcategoria?: string;       // Ej: "Remeras", "Zapatillas", "Smartphones", etc.
-  marca?: string;              // Marca o fabricante
-  precio: number;              // Precio numérico
-  stock: number;               // Cantidad disponible en inventario
-  disponible: boolean;         // Si está activo para la venta
-  destacado?: boolean;         // Para mostrar en vitrina principal
-  descripcionCorta: string;    // Resumen para tarjeta
-  descripcionLarga?: string;   // Detalle completo para modal
-  imagenUrl: string;           // URL de imagen principal
-  sku?: string;                // Código interno o de barras opcional
-  atributos?: Record<string, string>; // Talles, colores, capacidad, etc.
+  categoria: string;
+  subcategoria?: string;
+  marca?: string;
+  precio: number;
+  stock: number;
+  disponible: boolean;
+  destacado?: boolean;
+  descripcionCorta: string;
+  descripcionLarga?: string;
+  imagenUrl: string;
+  sku?: string;
+  atributos?: Record<string, string>;
 }
 
 export interface ItemCarrito {
@@ -27,4 +27,56 @@ export interface DatosPedido {
   direccionEntrega?: string;
   metodoPago?: string;
   observaciones?: string;
+}
+
+export type EstadoPedido = "Pendiente" | "Confirmado" | "Cancelado";
+
+export interface ItemPedido {
+  productoId: string;
+  sku?: string;
+  nombre: string;
+  precioUnitario: number;
+  cantidad: number;
+  subtotal: number;
+}
+
+export interface ClientePedido {
+  nombre: string;
+  direccion?: string;
+  observaciones?: string;
+}
+
+export interface Pedido {
+  id: string;
+  fechaCreacion: string;
+  fechaConfirmacion?: string;
+  fechaCancelacion?: string;
+  estado: EstadoPedido;
+  items: ItemPedido[];
+  total: number;
+  cliente: ClientePedido;
+}
+
+export type ModoImportacion = "restock" | "reemplazar";
+
+export interface ErrorFilaImportacion {
+  fila: number;
+  motivo: string;
+  referencia?: string;
+}
+
+export interface ResultadoImportacion {
+  creados: number;
+  actualizados: number;
+  omitidos: number;
+  errores: ErrorFilaImportacion[];
+  totalFilasProcesadas: number;
+}
+
+export interface DetalleFaltanteStock {
+  productoId: string;
+  nombre: string;
+  solicitado: number;
+  disponible: number;
+  motivo: string;
 }
