@@ -25,7 +25,11 @@ export default function ImagenProducto({
   const [urlFallida, setUrlFallida] = useState<string | null>(null);
 
   const srcFinal = urlFallida === urlSegura ? IMAGEN_PLACEHOLDER : urlSegura;
-  const esSvg = srcFinal.toLowerCase().endsWith('.svg');
+  const srcLower = srcFinal.toLowerCase();
+  const desactivarOptimizacion =
+    srcLower.endsWith('.svg') ||
+    srcFinal.startsWith('/api/imagenes/') ||
+    srcLower.includes('drive.google.com');
 
   return (
     <Image
@@ -34,7 +38,7 @@ export default function ImagenProducto({
       fill
       sizes={sizes}
       priority={priority}
-      unoptimized={esSvg}
+      unoptimized={desactivarOptimizacion}
       className={className}
       onError={() => {
         if (srcFinal !== IMAGEN_PLACEHOLDER) {

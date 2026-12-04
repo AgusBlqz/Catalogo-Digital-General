@@ -1,26 +1,17 @@
-// Reglas de negocio compartidas para productos, importación y ciclo de vida de pedidos
+// Reglas de negocio compartidas para productos, importación multi-hoja y ciclo de vida de pedidos
 
-import type {
-  DetalleFaltanteStock,
-  ErrorFilaImportacion,
-  ItemPedido,
-  ModoImportacion,
-  Pedido,
-  Producto,
-  ResultadoImportacion,
-} from "@/src/types/producto";
+import {
+  mapearFilasAProductos,
+  type HojaPlanillaEntrada,
+} from "@/src/lib/planillas";
+import { controlaStock, MAXIMO_SIN_CONTROL_STOCK } from "@/src/lib/stock";
 import {
   IMAGEN_PLACEHOLDER,
-  esImagenUrlValida,
   normalizarCategoria,
   normalizarImagenUrl,
   normalizarTextoBusqueda,
+  sanearYTransformarImagenUrl,
 } from "@/src/lib/validacion";
-import {
-  extraerIdentificadoresFila,
-  mapearEncabezadosPlanilla,
-  parsearFilaImportacion,
-} from "@/src/lib/planillas";
 import {
   NoEncontradoError,
   StockInsuficienteError,
@@ -32,6 +23,15 @@ import {
   type FiltroProductosRepo,
   type ModificarProductoInput,
 } from "@/src/server/repositories/types";
+import type {
+  DetalleFaltanteStock,
+  ErrorFilaImportacion,
+  ItemPedido,
+  ModoImportacion,
+  Pedido,
+  Producto,
+  ResultadoImportacion,
+} from "@/src/types/producto";
 
 function redondearMoneda(valor: number): number {
   return Math.round(valor * 100) / 100;
@@ -41,13 +41,43 @@ function validarImagenEntrada(imagenUrl: unknown): string {
   if (typeof imagenUrl !== "string" || !imagenUrl.trim()) {
     return IMAGEN_PLACEHOLDER;
   }
-  const limpia = imagenUrl.trim();
-  if (!esImagenUrlValida(limpia)) {
+  const transformada = sanearYTransformarImagenUrl(imagenUrl);
+  if (!transformada) {
     throw new ValidacionError(
-      "La URL de imagen no es válida. Debe empezar con '/', 'http://' o 'https://'."
+      "La URL de imagen no es válida. Debe comenzar con '/', 'http://', 'https://' o ser un enlace de Google Drive / =IMAGE(...)."
     );
   }
-  return limpia;
+  return transformada;
+}
+
+/**
+ * Genera el próximo identificador correlativo `prod-XXXX` sin colisionar con IDs existentes.
+ */
+export function generarSiguienteIdProducto(existentes: Producto[]): string {
+  let maxNumero = 0;
+  const idsSet = new Set<string>();
+
+  for (const prod of existentes) {
+    const idLimpio = (prod.id || "").trim();
+    if (!idLimpio) continue;
+    idsSet.add(idLimpio.toLowerCase());
+
+    const match = /^prod-(\d+)$/i.exec(idLimpio);
+    if (match) {
+      const num = Number.parseInt(match[1], 10);
+      if (Number.isFinite(num) && num < 1_000_000 && num > maxNumero) {
+        maxNumero = num;
+      }
+    }
+  }
+
+  let siguiente = maxNumero + 1;
+  let candidato = `prod-${String(siguiente).padStart(4, "0")}`;
+  while (idsSet.has(candidato.toLowerCase())) {
+    siguiente++;
+    candidato = `prod-${String(siguiente).padStart(4, "0")}`;
+  }
+  return candidato;
 }
 
 export function filtrarProductos(
@@ -57,6 +87,7 @@ export function filtrarProductos(
   const normalizados = productos.map((p) => ({
     ...p,
     categoria: normalizarCategoria(p.categoria || "General"),
+    stockControlado: controlaStock(p),
     imagenUrl: normalizarImagenUrl(p.imagenUrl),
   }));
 
@@ -82,26 +113,41 @@ export function construirNuevoProducto(
     throw new ValidacionError("La categoría del producto es obligatoria.");
   }
 
-  const precio = Number(datos.precio);
-  if (!Number.isFinite(precio) || precio < 0) {
+  const precioRaw =
+    datos.precio === undefined || datos.precio === null ? 0 : Number(datos.precio);
+  if (!Number.isFinite(precioRaw) || precioRaw < 0) {
     throw new ValidacionError("El precio debe ser un número mayor o igual a 0.");
   }
 
-  const stock = Number(datos.stock);
-  if (!Number.isFinite(stock) || !Number.isInteger(stock) || stock < 0) {
-    throw new ValidacionError("El stock debe ser un número entero mayor o igual a 0.");
+  const stockControlado =
+    typeof datos.stockControlado === "boolean" ? datos.stockControlado : true;
+
+  let stock = 0;
+  if (datos.stock !== undefined && datos.stock !== null && !Number.isNaN(Number(datos.stock))) {
+    const stockNum = Number(datos.stock);
+    if (!Number.isFinite(stockNum) || !Number.isInteger(stockNum) || stockNum < 0) {
+      throw new ValidacionError(
+        "El stock debe ser un número entero mayor o igual a 0."
+      );
+    }
+    stock = stockNum;
+  } else if (stockControlado) {
+    throw new ValidacionError(
+      "El stock es obligatorio cuando el control de stock está activado."
+    );
   }
 
   const idCandidato =
     typeof datos.id === "string" && datos.id.trim()
       ? datos.id.trim()
-      : `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      : generarSiguienteIdProducto(existentes);
 
-  if (existentes.some((p) => p.id === idCandidato)) {
+  if (existentes.some((p) => p.id.toLowerCase() === idCandidato.toLowerCase())) {
     throw new ValidacionError(`Ya existe un producto con el ID '${idCandidato}'.`);
   }
 
-  const sku = typeof datos.sku === "string" && datos.sku.trim() ? datos.sku.trim() : undefined;
+  const sku =
+    typeof datos.sku === "string" && datos.sku.trim() ? datos.sku.trim() : undefined;
   if (sku && existentes.some((p) => p.sku && p.sku.toLowerCase() === sku.toLowerCase())) {
     throw new ValidacionError(`Ya existe otro producto con el SKU '${sku}'.`);
   }
@@ -125,8 +171,9 @@ export function construirNuevoProducto(
       typeof datos.marca === "string" && datos.marca.trim()
         ? datos.marca.trim()
         : undefined,
-    precio: redondearMoneda(precio),
+    precio: redondearMoneda(precioRaw),
     stock,
+    stockControlado,
     disponible: typeof datos.disponible === "boolean" ? datos.disponible : true,
     destacado: typeof datos.destacado === "boolean" ? datos.destacado : false,
     descripcionCorta,
@@ -161,9 +208,16 @@ export function aplicarModificacionProducto(
     throw new ValidacionError("El precio debe ser un número mayor o igual a 0.");
   }
 
+  const stockControlado =
+    datos.stockControlado !== undefined
+      ? Boolean(datos.stockControlado)
+      : controlaStock(actual);
+
   const stock = datos.stock !== undefined ? Number(datos.stock) : actual.stock;
   if (!Number.isFinite(stock) || !Number.isInteger(stock) || stock < 0) {
-    throw new ValidacionError("El stock debe ser un número entero mayor o igual a 0.");
+    throw new ValidacionError(
+      "El stock debe ser un número entero mayor o igual a 0."
+    );
   }
 
   const sku =
@@ -209,6 +263,7 @@ export function aplicarModificacionProducto(
         : actual.marca,
     precio: redondearMoneda(precio),
     stock,
+    stockControlado,
     disponible:
       datos.disponible !== undefined ? Boolean(datos.disponible) : actual.disponible,
     destacado:
@@ -220,122 +275,223 @@ export function aplicarModificacionProducto(
   };
 }
 
-export function aplicarImportacionSobreProductos(
+function buscarIndiceExistente(
+  lista: Producto[],
+  criterio: { id?: string; sku?: string; nombre?: string; categoria?: string }
+): number {
+  if (criterio.id) {
+    const idxPorId = lista.findIndex(
+      (p) => p.id.toLowerCase() === criterio.id!.toLowerCase()
+    );
+    if (idxPorId !== -1) return idxPorId;
+  }
+
+  if (criterio.sku) {
+    const skuNorm = criterio.sku.trim().toLowerCase();
+    const idxPorSku = lista.findIndex(
+      (p) => p.sku && p.sku.trim().toLowerCase() === skuNorm
+    );
+    if (idxPorSku !== -1) return idxPorSku;
+  }
+
+  if (criterio.nombre && criterio.categoria) {
+    const nombreNorm = normalizarTextoBusqueda(criterio.nombre);
+    const catNorm = normalizarTextoBusqueda(normalizarCategoria(criterio.categoria));
+    if (nombreNorm && catNorm) {
+      return lista.findIndex(
+        (p) =>
+          normalizarTextoBusqueda(p.nombre) === nombreNorm &&
+          normalizarTextoBusqueda(normalizarCategoria(p.categoria)) === catNorm
+      );
+    }
+  }
+
+  return -1;
+}
+
+export function aplicarImportacionSobreHojas(
   productosActuales: Producto[],
-  filas: string[][],
+  hojas: HojaPlanillaEntrada[],
   modo: ModoImportacion
 ): { productosActualizados: Producto[]; resultado: ResultadoImportacion } {
-  if (filas.length < 2) {
+  const hojasConContenido = hojas.filter((h) => h.filas.length >= 2);
+  if (hojasConContenido.length === 0) {
     throw new ValidacionError(
-      "La planilla debe contener una fila de encabezados y al menos una fila de datos."
+      "La planilla debe contener al menos una hoja con fila de encabezados y una fila de datos."
     );
   }
 
-  let mapa;
-  try {
-    mapa = mapearEncabezadosPlanilla(filas[0]);
-  } catch (err) {
-    throw new ValidacionError(err instanceof Error ? err.message : "Cabecera inválida.");
-  }
-
-  const lista = productosActuales.map((p) => ({ ...p }));
+  const lista: Producto[] = productosActuales.map((p) => ({
+    ...p,
+    stockControlado: controlaStock(p),
+  }));
   const errores: ErrorFilaImportacion[] = [];
+  const hojasProcesadas: string[] = [];
   let creados = 0;
   let actualizados = 0;
+  let totalFilasProcesadas = 0;
+  let imagenesExtraidas = 0;
 
-  for (let i = 1; i < filas.length; i++) {
-    const celdas = filas[i];
-    const numeroFila = i + 1;
-    const { id, sku } = extraerIdentificadoresFila(celdas, mapa);
-
-    // Empareja por sku (prioritario si está presente) o id
-    let indiceExistente = -1;
-    if (sku) {
-      indiceExistente = lista.findIndex(
-        (p) => p.sku && p.sku.toLowerCase() === sku.toLowerCase()
+  for (const hoja of hojasConContenido) {
+    let mapeo;
+    try {
+      mapeo = mapearFilasAProductos(hoja.filas, {
+        categoriaPorDefecto: hoja.categoriaPorDefecto,
+        mapaImagenesPorFila: hoja.mapaImagenesPorFila,
+        mapaErroresImagenPorFila: hoja.mapaErroresImagenPorFila,
+        numerosFila: hoja.numerosFila,
+        nombreHoja: hoja.nombreHoja,
+      });
+    } catch (err) {
+      const msgBase =
+        err instanceof Error ? err.message : "Cabecera inválida.";
+      throw new ValidacionError(
+        hojasConContenido.length > 1
+          ? `Hoja '${hoja.nombreHoja}': ${msgBase}`
+          : msgBase
       );
     }
-    if (indiceExistente === -1 && id) {
-      indiceExistente = lista.findIndex((p) => p.id === id);
-    }
 
-    const esExistente = indiceExistente !== -1;
-    const parseo = parsearFilaImportacion(celdas, numeroFila, mapa, esExistente, modo);
+    hojasProcesadas.push(hoja.nombreHoja);
+    totalFilasProcesadas += mapeo.totalFilasProcesadas;
+    imagenesExtraidas += hoja.mapaImagenesPorFila?.size ?? 0;
+    errores.push(...mapeo.errores);
 
-    if (!parseo.ok) {
-      errores.push({
-        fila: numeroFila,
-        motivo: parseo.motivo,
-        referencia: parseo.referencia,
-      });
-      continue;
-    }
-
-    const d = parseo.datos;
-
-    if (esExistente) {
-      const actual = lista[indiceExistente];
-      const nuevoStock =
-        d.stock !== undefined
-          ? modo === "restock"
-            ? actual.stock + d.stock
-            : d.stock
-          : actual.stock;
-
-      const actualizado: Producto = {
-        ...actual,
-        nombre: d.nombre ?? actual.nombre,
-        categoria: d.categoria ?? actual.categoria,
-        subcategoria:
-          d.subcategoria !== undefined
-            ? d.subcategoria || (modo === "reemplazar" ? undefined : actual.subcategoria)
-            : actual.subcategoria,
-        marca:
-          d.marca !== undefined
-            ? d.marca || (modo === "reemplazar" ? undefined : actual.marca)
-            : actual.marca,
-        sku: d.sku ?? actual.sku,
-        precio: d.precio !== undefined ? redondearMoneda(d.precio) : actual.precio,
-        stock: Math.max(0, nuevoStock),
-        disponible: d.disponible !== undefined ? d.disponible : actual.disponible,
-        destacado: d.destacado !== undefined ? d.destacado : actual.destacado,
-        descripcionCorta:
-          d.descripcionCorta !== undefined && (modo === "reemplazar" || d.descripcionCorta !== "")
-            ? d.descripcionCorta
-            : actual.descripcionCorta,
-        descripcionLarga:
-          d.descripcionLarga !== undefined && (modo === "reemplazar" || d.descripcionLarga !== "")
-            ? d.descripcionLarga
-            : actual.descripcionLarga,
-        imagenUrl: d.tieneImagenExplicita && d.imagenUrl ? d.imagenUrl : actual.imagenUrl,
-      };
-
-      lista[indiceExistente] = actualizado;
-      actualizados++;
-    } else {
-      const nuevoId =
-        d.id && !lista.some((p) => p.id === d.id)
-          ? d.id
-          : `prod-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
-
-      const nuevo: Producto = {
-        id: nuevoId,
+    for (const d of mapeo.items) {
+      const idxExistente = buscarIndiceExistente(lista, {
+        id: d.id,
         sku: d.sku,
-        nombre: d.nombre!,
-        categoria: d.categoria!,
-        subcategoria: d.subcategoria,
-        marca: d.marca,
-        precio: redondearMoneda(d.precio!),
-        stock: d.stock!,
-        disponible: d.disponible ?? true,
-        destacado: d.destacado ?? false,
-        descripcionCorta: d.descripcionCorta ?? "",
-        descripcionLarga: d.descripcionLarga || d.descripcionCorta || "",
-        imagenUrl: d.imagenUrl || IMAGEN_PLACEHOLDER,
-      };
+        nombre: d.nombre,
+        categoria: d.categoria,
+      });
 
-      lista.unshift(nuevo);
-      creados++;
+      if (idxExistente !== -1) {
+        const actual = lista[idxExistente];
+        const actualControlado = controlaStock(actual);
+        let nuevoStockControlado = actualControlado;
+        let nuevoStock = actual.stock;
+
+        if (modo === "reemplazar") {
+          if (d.stockPresente) {
+            if (d.stockCeldaVacia) {
+              nuevoStockControlado = d.stockControladoExplicito ?? false;
+              nuevoStock = 0;
+            } else {
+              nuevoStockControlado = d.stockControladoExplicito ?? true;
+              nuevoStock = d.stock;
+            }
+          } else if (d.stockControladoExplicito !== undefined) {
+            nuevoStockControlado = d.stockControladoExplicito;
+          }
+        } else {
+          // modo === "restock"
+          if (d.stockControladoExplicito === false) {
+            nuevoStockControlado = false;
+            nuevoStock = d.stockCeldaVacia ? actual.stock : d.stock;
+          } else if (!d.stockPresente || d.stockCeldaVacia) {
+            nuevoStockControlado = d.stockControladoExplicito ?? actualControlado;
+            nuevoStock = actual.stock;
+          } else {
+            nuevoStockControlado = d.stockControladoExplicito ?? true;
+            nuevoStock = actualControlado ? actual.stock + d.stock : d.stock;
+          }
+        }
+
+        const precioActualizado =
+          modo === "reemplazar"
+            ? d.precioColumnaPresente
+              ? redondearMoneda(d.precio)
+              : actual.precio
+            : d.precioPresente
+            ? redondearMoneda(d.precio)
+            : actual.precio;
+
+        const actualizado: Producto = {
+          ...actual,
+          nombre: d.nombre ?? actual.nombre,
+          categoria: d.categoria ?? actual.categoria,
+          subcategoria:
+            d.subcategoria !== undefined
+              ? d.subcategoria ||
+                (modo === "reemplazar" ? undefined : actual.subcategoria)
+              : actual.subcategoria,
+          marca:
+            d.marca !== undefined
+              ? d.marca || (modo === "reemplazar" ? undefined : actual.marca)
+              : actual.marca,
+          sku: d.sku ?? actual.sku,
+          precio: precioActualizado,
+          stock: Math.max(0, nuevoStock),
+          stockControlado: nuevoStockControlado,
+          disponible:
+            d.disponible !== undefined ? d.disponible : actual.disponible,
+          destacado: d.destacado !== undefined ? d.destacado : actual.destacado,
+          descripcionCorta:
+            d.descripcionCorta !== undefined &&
+            (modo === "reemplazar" || d.descripcionCorta !== "")
+              ? d.descripcionCorta
+              : actual.descripcionCorta,
+          descripcionLarga:
+            d.descripcionLarga !== undefined &&
+            (modo === "reemplazar" || d.descripcionLarga !== "")
+              ? d.descripcionLarga
+              : actual.descripcionLarga,
+          imagenUrl:
+            d.tieneImagenExplicita && d.imagenUrl
+              ? d.imagenUrl
+              : actual.imagenUrl,
+        };
+
+        lista[idxExistente] = actualizado;
+        actualizados++;
+      } else {
+        const referencia = d.sku || d.id || d.nombre || undefined;
+        if (!d.nombre) {
+          errores.push({
+            fila: d.numeroFila,
+            hoja: d.hoja,
+            motivo:
+              "Falta el campo obligatorio 'nombre' para crear producto nuevo.",
+            referencia,
+          });
+          continue;
+        }
+        if (!d.categoria) {
+          errores.push({
+            fila: d.numeroFila,
+            hoja: d.hoja,
+            motivo:
+              "Falta la categoría del producto (indicá columna 'categoria' o usá una pestaña por categoría).",
+            referencia,
+          });
+          continue;
+        }
+
+        const nuevoId =
+          d.id && !lista.some((p) => p.id.toLowerCase() === d.id!.toLowerCase())
+            ? d.id
+            : generarSiguienteIdProducto(lista);
+
+        const nuevo: Producto = {
+          id: nuevoId,
+          sku: d.sku,
+          nombre: d.nombre,
+          categoria: d.categoria,
+          subcategoria: d.subcategoria,
+          marca: d.marca,
+          precio: redondearMoneda(d.precio),
+          stock: d.stock,
+          stockControlado: d.stockControlado,
+          disponible: d.disponible ?? true,
+          destacado: d.destacado ?? false,
+          descripcionCorta: d.descripcionCorta ?? "",
+          descripcionLarga: d.descripcionLarga || d.descripcionCorta || "",
+          imagenUrl: d.imagenUrl || IMAGEN_PLACEHOLDER,
+        };
+
+        lista.unshift(nuevo);
+        creados++;
+      }
     }
   }
 
@@ -346,9 +502,23 @@ export function aplicarImportacionSobreProductos(
       actualizados,
       omitidos: errores.length,
       errores,
-      totalFilasProcesadas: filas.length - 1,
+      totalFilasProcesadas,
+      hojasProcesadas,
+      imagenesExtraidas,
     },
   };
+}
+
+export function aplicarImportacionSobreProductos(
+  productosActuales: Producto[],
+  filas: string[][],
+  modo: ModoImportacion
+): { productosActualizados: Producto[]; resultado: ResultadoImportacion } {
+  return aplicarImportacionSobreHojas(
+    productosActuales,
+    [{ nombreHoja: "CSV", filas }],
+    modo
+  );
 }
 
 function generarSiguienteCodigoPedido(pedidosExistentes: Pedido[]): string {
@@ -399,20 +569,23 @@ export function crearPedidoSobreEstado(
   const nombreCliente =
     typeof datos.cliente?.nombre === "string" ? datos.cliente.nombre.trim() : "";
   if (!nombreCliente) {
-    throw new ValidacionError("El nombre del cliente es obligatorio para registrar el pedido.");
+    throw new ValidacionError(
+      "El nombre del cliente es obligatorio para registrar el pedido."
+    );
   }
 
   if (!Array.isArray(datos.items) || datos.items.length === 0) {
     throw new ValidacionError("El pedido debe contener al menos un producto.");
   }
 
-  // Agrupa cantidades por productoId para evitar evadir controles de stock con ítems duplicados
   const cantidadesPorId = new Map<string, number>();
   for (const item of datos.items) {
     const id = typeof item?.productoId === "string" ? item.productoId.trim() : "";
     const cantidad = Number(item?.cantidad);
     if (!id || !Number.isInteger(cantidad) || cantidad <= 0) {
-      throw new ValidacionError("Cada ítem del pedido debe tener un productoId válido y una cantidad entera positiva.");
+      throw new ValidacionError(
+        "Cada ítem del pedido debe tener un productoId válido y una cantidad entera positiva."
+      );
     }
     cantidadesPorId.set(id, (cantidadesPorId.get(id) ?? 0) + cantidad);
   }
@@ -445,26 +618,41 @@ export function crearPedidoSobreEstado(
       continue;
     }
 
-    if (prod.stock < cantidad) {
+    if (controlaStock(prod)) {
+      if (prod.stock < cantidad) {
+        faltantes.push({
+          productoId: prod.id,
+          nombre: prod.nombre,
+          solicitado: cantidad,
+          disponible: prod.stock,
+          motivo:
+            prod.stock <= 0
+              ? "Producto agotado."
+              : `Stock insuficiente (quedan ${prod.stock} unidades).`,
+        });
+        continue;
+      }
+    } else if (cantidad > MAXIMO_SIN_CONTROL_STOCK) {
       faltantes.push({
         productoId: prod.id,
         nombre: prod.nombre,
         solicitado: cantidad,
-        disponible: prod.stock,
-        motivo:
-          prod.stock <= 0
-            ? "Producto agotado."
-            : `Stock insuficiente (quedan ${prod.stock} unidades).`,
+        disponible: MAXIMO_SIN_CONTROL_STOCK,
+        motivo: `Máximo ${MAXIMO_SIN_CONTROL_STOCK} unidades por pedido para artículos a pedido.`,
       });
       continue;
     }
 
-    const subtotal = redondearMoneda(prod.precio * cantidad);
+    const precioUnitario = Number.isFinite(prod.precio)
+      ? redondearMoneda(Math.max(0, prod.precio))
+      : 0;
+    const subtotal = redondearMoneda(precioUnitario * cantidad);
+
     itemsCongelados.push({
       productoId: prod.id,
       sku: prod.sku,
       nombre: prod.nombre,
-      precioUnitario: prod.precio,
+      precioUnitario,
       cantidad,
       subtotal,
     });
@@ -490,7 +678,8 @@ export function crearPedidoSobreEstado(
     cliente: {
       nombre: nombreCliente,
       direccion:
-        typeof datos.cliente.direccion === "string" && datos.cliente.direccion.trim()
+        typeof datos.cliente.direccion === "string" &&
+        datos.cliente.direccion.trim()
           ? datos.cliente.direccion.trim()
           : undefined,
       observaciones:
@@ -506,7 +695,11 @@ export function confirmarPedidoSobreEstado(
   productos: Producto[],
   pedidos: Pedido[],
   id: string
-): { pedidoActualizado: Pedido; productosActualizados: Producto[]; pedidosActualizados: Pedido[] } {
+): {
+  pedidoActualizado: Pedido;
+  productosActualizados: Producto[];
+  pedidosActualizados: Pedido[];
+} {
   const idxPedido = pedidos.findIndex((p) => p.id === id);
   if (idxPedido === -1) {
     throw new NoEncontradoError(`No se encontró el pedido '${id}'.`);
@@ -535,7 +728,7 @@ export function confirmarPedidoSobreEstado(
       continue;
     }
 
-    if (prod.stock < item.cantidad) {
+    if (controlaStock(prod) && prod.stock < item.cantidad) {
       faltantes.push({
         productoId: prod.id,
         nombre: prod.nombre,
@@ -553,10 +746,11 @@ export function confirmarPedidoSobreEstado(
     );
   }
 
-  // Descuento atómico en memoria antes de persistir
   for (const item of pedido.items) {
     const prod = mapaProductos.get(item.productoId)!;
-    prod.stock = Math.max(0, prod.stock - item.cantidad);
+    if (controlaStock(prod)) {
+      prod.stock = Math.max(0, prod.stock - item.cantidad);
+    }
   }
 
   const pedidoActualizado: Pedido = {
@@ -579,7 +773,11 @@ export function cancelarPedidoSobreEstado(
   productos: Producto[],
   pedidos: Pedido[],
   id: string
-): { pedidoActualizado: Pedido; productosActualizados: Producto[]; pedidosActualizados: Pedido[] } {
+): {
+  pedidoActualizado: Pedido;
+  productosActualizados: Producto[];
+  pedidosActualizados: Pedido[];
+} {
   const idxPedido = pedidos.findIndex((p) => p.id === id);
   if (idxPedido === -1) {
     throw new NoEncontradoError(`No se encontró el pedido '${id}'.`);
@@ -592,11 +790,10 @@ export function cancelarPedidoSobreEstado(
 
   const mapaProductos = new Map(productos.map((p) => [p.id, { ...p }]));
 
-  // Si estaba Confirmado, repone el stock de los ítems cuyo producto todavía exista
   if (pedido.estado === "Confirmado") {
     for (const item of pedido.items) {
       const prod = mapaProductos.get(item.productoId);
-      if (prod) {
+      if (prod && controlaStock(prod)) {
         prod.stock = prod.stock + item.cantidad;
       }
     }

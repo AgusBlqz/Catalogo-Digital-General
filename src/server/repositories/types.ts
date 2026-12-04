@@ -1,5 +1,6 @@
 // Contrato del repositorio desacoplado y errores de dominio
 
+import type { HojaPlanillaEntrada } from "@/src/lib/planillas";
 import type {
   ClientePedido,
   DetalleFaltanteStock,
@@ -80,6 +81,13 @@ export interface RepositorioCatalogo {
   importarFilasProductos(
     filas: string[][],
     modo: ModoImportacion
+  ): Promise<ResultadoImportacion>;
+  importarHojasProductos(
+    hojas: HojaPlanillaEntrada[],
+    modo: ModoImportacion
+  ): Promise<ResultadoImportacion>;
+  sincronizarDesdeExcelLocal?(
+    modo?: ModoImportacion
   ): Promise<ResultadoImportacion>;
 
   obtenerPedidos(filtro?: FiltroPedidosRepo): Promise<Pedido[]>;

@@ -59,14 +59,30 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const repo = obtenerRepositorio();
 
     if (accion === "crear") {
+      const stockControlado =
+        datosProducto.stockControlado !== undefined
+          ? Boolean(datosProducto.stockControlado)
+          : true;
+      const precioVal =
+        datosProducto.precio === undefined || datosProducto.precio === null
+          ? 0
+          : Number(datosProducto.precio);
+      const stockVal =
+        datosProducto.stock === undefined || datosProducto.stock === null
+          ? stockControlado
+            ? Number.NaN
+            : 0
+          : Number(datosProducto.stock);
+
       const creado = await repo.crearProducto({
         id: datosProducto.id,
         nombre: datosProducto.nombre ?? "",
         categoria: datosProducto.categoria ?? "",
         subcategoria: datosProducto.subcategoria,
         marca: datosProducto.marca,
-        precio: Number(datosProducto.precio),
-        stock: Number(datosProducto.stock),
+        precio: precioVal,
+        stock: stockVal,
+        stockControlado,
         disponible:
           datosProducto.disponible !== undefined
             ? Boolean(datosProducto.disponible)

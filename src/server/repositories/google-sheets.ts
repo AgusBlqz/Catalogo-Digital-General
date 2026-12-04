@@ -1,14 +1,29 @@
-// Adaptador Google Sheets API v4 (solo servidor, autenticación con cuenta de servicio JWT RS256)
+// Adaptador Google Sheets API v4 multi-hoja por categoría (solo servidor, JWT RS256)
 
 import crypto from "node:crypto";
-import type {
-  ModoImportacion,
-  Pedido,
-  Producto,
-  ResultadoImportacion,
-} from "@/src/types/producto";
-import { COLUMNAS_ESTANDAR, parsearNumero } from "@/src/lib/planillas";
-import { IMAGEN_PLACEHOLDER, normalizarImagenUrl } from "@/src/lib/validacion";
+import {
+  COLUMNAS_ESTANDAR,
+  mapearFilasAProductos,
+  type HojaPlanillaEntrada,
+} from "@/src/lib/planillas";
+import { controlaStock } from "@/src/lib/stock";
+import {
+  IMAGEN_PLACEHOLDER,
+  normalizarCategoria,
+  normalizarImagenUrl,
+  normalizarTextoBusqueda,
+} from "@/src/lib/validacion";
+import {
+  aplicarImportacionSobreHojas,
+  aplicarImportacionSobreProductos,
+  aplicarModificacionProducto,
+  cancelarPedidoSobreEstado,
+  confirmarPedidoSobreEstado,
+  construirNuevoProducto,
+  crearPedidoSobreEstado,
+  filtrarPedidos,
+  filtrarProductos,
+} from "@/src/server/repositories/reglas";
 import {
   ConfiguracionRepositorioError,
   NoEncontradoError,
@@ -20,21 +35,29 @@ import {
   type ModificarProductoInput,
   type RepositorioCatalogo,
 } from "@/src/server/repositories/types";
-import {
-  aplicarImportacionSobreProductos,
-  aplicarModificacionProducto,
-  cancelarPedidoSobreEstado,
-  confirmarPedidoSobreEstado,
-  construirNuevoProducto,
-  crearPedidoSobreEstado,
-  filtrarPedidos,
-  filtrarProductos,
-} from "@/src/server/repositories/reglas";
+import type {
+  ModoImportacion,
+  Pedido,
+  Producto,
+  ResultadoImportacion,
+} from "@/src/types/producto";
 
 const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const HOJA_PRODUCTOS = "Productos";
 const HOJA_PEDIDOS = "Pedidos";
+const HOJAS_RESERVADAS = new Set([
+  "pedidos",
+  "config",
+  "instrucciones",
+  "ayuda",
+]);
+const NOMBRES_HOJA_GENERICOS = new Set([
+  "hoja1",
+  "sheet1",
+  "productos",
+  "inventario",
+  "catalogo",
+]);
 const COLUMNAS_PEDIDOS = [
   "id",
   "fechaCreacion",
@@ -69,6 +92,19 @@ function ejecutarEnColaSheets<T>(tarea: () => Promise<T>): Promise<T> {
   return siguiente;
 }
 
+function esHojaReservada(titulo: string): boolean {
+  return HOJAS_RESERVADAS.has(normalizarTextoBusqueda(titulo));
+}
+
+function esNombreHojaGenerico(titulo: string): boolean {
+  const norm = normalizarTextoBusqueda(titulo).replace(/[\s_-]+/g, "");
+  return NOMBRES_HOJA_GENERICOS.has(norm);
+}
+
+function formatearNombreHojaA1(nombreHoja: string): string {
+  return `'${nombreHoja.replace(/'/g, "''")}'`;
+}
+
 function base64Url(input: string | Buffer): string {
   return Buffer.from(input)
     .toString("base64")
@@ -92,7 +128,9 @@ function obtenerCredenciales(): CredencialesGoogleSheets {
   return { spreadsheetId, clientEmail, privateKey };
 }
 
-async function obtenerAccessToken(cred: CredencialesGoogleSheets): Promise<string> {
+async function obtenerAccessToken(
+  cred: CredencialesGoogleSheets
+): Promise<string> {
   const cache = globalSheetsRef.__catalogoSheetsToken;
   if (cache && cache.expiraEnMs > Date.now() + 60_000) {
     return cache.accessToken;
@@ -133,7 +171,10 @@ async function obtenerAccessToken(cred: CredencialesGoogleSheets): Promise<strin
     );
   }
 
-  const data = (await res.json()) as { access_token?: string; expires_in?: number };
+  const data = (await res.json()) as {
+    access_token?: string;
+    expires_in?: number;
+  };
   if (!data.access_token) {
     throw new ConfiguracionRepositorioError(
       "Google OAuth no devolvió un access_token válido."
@@ -148,6 +189,89 @@ async function obtenerAccessToken(cred: CredencialesGoogleSheets): Promise<strin
   return data.access_token;
 }
 
+async function obtenerTitulosHojas(
+  cred: CredencialesGoogleSheets
+): Promise<string[]> {
+  const token = await obtenerAccessToken(cred);
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    cred.spreadsheetId
+  )}?fields=sheets.properties.title`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    const detalle = await res.text();
+    throw new ConfiguracionRepositorioError(
+      `Error al consultar hojas de Google Sheets (${res.status}): ${detalle.slice(0, 200)}`
+    );
+  }
+
+  const data = (await res.json()) as {
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+
+  return (data.sheets ?? [])
+    .map((s) => (s.properties?.title || "").trim())
+    .filter((t) => t.length > 0);
+}
+
+async function crearHojasFaltantes(
+  cred: CredencialesGoogleSheets,
+  titulosExistentes: string[],
+  titulosRequeridos: string[]
+): Promise<string[]> {
+  const mapaExistentes = new Map(
+    titulosExistentes.map((t) => [normalizarTextoBusqueda(t), t])
+  );
+  const faltantes: string[] = [];
+  const resueltos: string[] = [];
+
+  for (const requerido of titulosRequeridos) {
+    const clave = normalizarTextoBusqueda(requerido);
+    const existente = mapaExistentes.get(clave);
+    if (existente) {
+      resueltos.push(existente);
+    } else {
+      faltantes.push(requerido);
+      resueltos.push(requerido);
+      mapaExistentes.set(clave, requerido);
+    }
+  }
+
+  if (faltantes.length > 0) {
+    const token = await obtenerAccessToken(cred);
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      cred.spreadsheetId
+    )}:batchUpdate`;
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        requests: faltantes.map((title) => ({
+          addSheet: { properties: { title } },
+        })),
+      }),
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      const detalle = await res.text();
+      throw new ConfiguracionRepositorioError(
+        `Error al crear hojas en Google Sheets (${res.status}): ${detalle.slice(0, 200)}`
+      );
+    }
+  }
+
+  return resueltos;
+}
+
 async function leerRango(
   cred: CredencialesGoogleSheets,
   rango: string
@@ -155,7 +279,7 @@ async function leerRango(
   const token = await obtenerAccessToken(cred);
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     cred.spreadsheetId
-  )}/values/${encodeURIComponent(rango)}`;
+  )}/values/${encodeURIComponent(rango)}?valueRenderOption=FORMULA`;
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
@@ -171,22 +295,24 @@ async function leerRango(
 
   const data = (await res.json()) as { values?: unknown[][] };
   if (!Array.isArray(data.values)) return [];
-  return data.values.map((fila) => fila.map((celda) => String(celda ?? "").trim()));
+  return data.values.map((fila) =>
+    fila.map((celda) => String(celda ?? "").trim())
+  );
 }
 
 async function reemplazarHoja(
   cred: CredencialesGoogleSheets,
   nombreHoja: string,
-  rango: string,
   filas: Array<Array<string | number | boolean>>
 ): Promise<void> {
   const token = await obtenerAccessToken(cred);
   const baseUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     cred.spreadsheetId
   )}/values`;
+  const hojaEscapada = formatearNombreHojaA1(nombreHoja);
 
   const clearRes = await fetch(
-    `${baseUrl}/${encodeURIComponent(`${nombreHoja}!A:Z`)}:clear`,
+    `${baseUrl}/${encodeURIComponent(`${hojaEscapada}!A:Z`)}:clear`,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
@@ -201,7 +327,7 @@ async function reemplazarHoja(
   }
 
   const putRes = await fetch(
-    `${baseUrl}/${encodeURIComponent(rango)}?valueInputOption=RAW`,
+    `${baseUrl}/${encodeURIComponent(`${hojaEscapada}!A1`)}?valueInputOption=RAW`,
     {
       method: "PUT",
       headers: {
@@ -221,51 +347,30 @@ async function reemplazarHoja(
   }
 }
 
-function parsearProductoFila(celdas: string[], indice: number): Producto | null {
-  const nombre = (celdas[2] || "").trim();
-  const id = (celdas[0] || "").trim() || `prod-gs-${indice}`;
-  if (!nombre) return null;
-
-  const precio = Math.max(0, parsearNumero(celdas[6], 0));
-  const stock = Math.max(0, Math.floor(parsearNumero(celdas[7], 0)));
-  const dispRaw = (celdas[8] || "").toLowerCase();
-  const destRaw = (celdas[9] || "").toLowerCase();
-
-  return {
-    id,
-    sku: (celdas[1] || "").trim() || undefined,
-    nombre,
-    categoria: (celdas[3] || "").trim() || "General",
-    subcategoria: (celdas[4] || "").trim() || undefined,
-    marca: (celdas[5] || "").trim() || undefined,
-    precio,
-    stock,
-    disponible: dispRaw === "" ? true : ["true", "1", "si", "sí"].includes(dispRaw),
-    destacado: ["true", "1", "si", "sí"].includes(destRaw),
-    descripcionCorta: (celdas[10] || "").trim(),
-    descripcionLarga: (celdas[11] || "").trim() || (celdas[10] || "").trim(),
-    imagenUrl: normalizarImagenUrl(celdas[12] || IMAGEN_PLACEHOLDER),
-  };
-}
-
-function serializarProductos(productos: Producto[]): Array<Array<string | number>> {
+function serializarProductos(
+  productos: Producto[]
+): Array<Array<string | number>> {
   return [
     [...COLUMNAS_ESTANDAR],
-    ...productos.map((p) => [
-      p.id,
-      p.sku ?? "",
-      p.nombre,
-      p.categoria,
-      p.subcategoria ?? "",
-      p.marca ?? "",
-      p.precio,
-      p.stock,
-      p.disponible ? "true" : "false",
-      p.destacado ? "true" : "false",
-      p.descripcionCorta ?? "",
-      p.descripcionLarga ?? "",
-      p.imagenUrl || IMAGEN_PLACEHOLDER,
-    ]),
+    ...productos.map((p) => {
+      const tieneControl = controlaStock(p);
+      return [
+        p.id,
+        p.sku ?? "",
+        p.nombre,
+        p.categoria,
+        p.subcategoria ?? "",
+        p.marca ?? "",
+        p.precio,
+        tieneControl ? p.stock : "",
+        tieneControl ? "true" : "false",
+        p.disponible ? "true" : "false",
+        p.destacado ? "true" : "false",
+        p.descripcionCorta ?? "",
+        p.descripcionLarga ?? "",
+        p.imagenUrl || IMAGEN_PLACEHOLDER,
+      ];
+    }),
   ];
 }
 
@@ -292,7 +397,9 @@ function parsearPedidoFila(celdas: string[]): Pedido | null {
       cliente: {
         nombre: String(cliente.nombre || "Sin nombre"),
         direccion: cliente.direccion ? String(cliente.direccion) : undefined,
-        observaciones: cliente.observaciones ? String(cliente.observaciones) : undefined,
+        observaciones: cliente.observaciones
+          ? String(cliente.observaciones)
+          : undefined,
       },
       items: Array.isArray(items) ? items : [],
     };
@@ -320,20 +427,128 @@ function serializarPedidos(pedidos: Pedido[]): Array<Array<string | number>> {
 export class GoogleSheetsRepository implements RepositorioCatalogo {
   private async leerProductos(): Promise<Producto[]> {
     const cred = obtenerCredenciales();
-    const filas = await leerRango(cred, `${HOJA_PRODUCTOS}!A1:M`);
-    if (filas.length <= 1) return [];
+    const titulos = await obtenerTitulosHojas(cred);
+    const hojasProductos = titulos.filter((t) => !esHojaReservada(t));
+    if (hojasProductos.length === 0) return [];
+
+    const rangos = await Promise.all(
+      hojasProductos.map(async (titulo) => ({
+        titulo,
+        filas: await leerRango(cred, `${formatearNombreHojaA1(titulo)}!A1:Z`),
+      }))
+    );
 
     const productos: Producto[] = [];
-    filas.slice(1).forEach((fila, idx) => {
-      const prod = parsearProductoFila(fila, idx + 1);
-      if (prod) productos.push(prod);
-    });
+    const totalHojas = hojasProductos.length;
+
+    for (const { titulo, filas } of rangos) {
+      if (filas.length <= 1) continue;
+
+      const categoriaPorDefecto =
+        totalHojas === 1 && esNombreHojaGenerico(titulo)
+          ? undefined
+          : normalizarCategoria(titulo);
+
+      let mapeo;
+      try {
+        mapeo = mapearFilasAProductos(filas, {
+          categoriaPorDefecto,
+          nombreHoja: titulo,
+        });
+      } catch {
+        continue;
+      }
+
+      mapeo.items.forEach((item, idx) => {
+        if (!item.nombre) return;
+        const id =
+          item.id ||
+          `prod-gs-${normalizarTextoBusqueda(titulo).replace(/[^a-z0-9]/g, "") || "cat"}-${idx + 1}`;
+
+        productos.push({
+          id,
+          sku: item.sku,
+          nombre: item.nombre,
+          categoria: item.categoria || categoriaPorDefecto || "General",
+          subcategoria: item.subcategoria,
+          marca: item.marca,
+          precio: item.precio,
+          stock: item.stock,
+          stockControlado: item.stockControlado,
+          disponible: item.disponible ?? true,
+          destacado: item.destacado ?? false,
+          descripcionCorta: item.descripcionCorta ?? "",
+          descripcionLarga:
+            item.descripcionLarga || item.descripcionCorta || "",
+          imagenUrl: normalizarImagenUrl(item.imagenUrl || IMAGEN_PLACEHOLDER),
+        });
+      });
+    }
+
     return productos;
+  }
+
+  private async escribirProductosPorCategoria(
+    cred: CredencialesGoogleSheets,
+    productos: Producto[]
+  ): Promise<void> {
+    const titulosExistentes = await obtenerTitulosHojas(cred);
+    const hojasProductosExistentes = titulosExistentes.filter(
+      (t) => !esHojaReservada(t)
+    );
+
+    const grupos = new Map<string, { nombre: string; items: Producto[] }>();
+    for (const prod of productos) {
+      const catLimpia =
+        normalizarCategoria(prod.categoria || "General") || "General";
+      const clave = normalizarTextoBusqueda(catLimpia);
+      const grupo = grupos.get(clave);
+      if (grupo) {
+        grupo.items.push(prod);
+      } else {
+        grupos.set(clave, { nombre: catLimpia, items: [prod] });
+      }
+    }
+
+    const titulosRequeridos = Array.from(grupos.values()).map((g) => g.nombre);
+    const nombresEnSheet =
+      titulosRequeridos.length > 0
+        ? await crearHojasFaltantes(cred, titulosExistentes, titulosRequeridos)
+        : [];
+
+    const clavesEscritas = new Set<string>();
+
+    const gruposArray = Array.from(grupos.values());
+    for (let i = 0; i < gruposArray.length; i++) {
+      const nombreSheet = nombresEnSheet[i];
+      clavesEscritas.add(normalizarTextoBusqueda(nombreSheet));
+      await reemplazarHoja(
+        cred,
+        nombreSheet,
+        serializarProductos(gruposArray[i].items)
+      );
+    }
+
+    // Limpia hojas de categoría previas que quedaron vacías
+    for (const hojaPrevia of hojasProductosExistentes) {
+      if (!clavesEscritas.has(normalizarTextoBusqueda(hojaPrevia))) {
+        await reemplazarHoja(cred, hojaPrevia, [[...COLUMNAS_ESTANDAR]]);
+      }
+    }
   }
 
   private async leerPedidos(): Promise<Pedido[]> {
     const cred = obtenerCredenciales();
-    const filas = await leerRango(cred, `${HOJA_PEDIDOS}!A1:H`);
+    const titulos = await obtenerTitulosHojas(cred);
+    const hojaPedidos = titulos.find(
+      (t) => normalizarTextoBusqueda(t) === "pedidos"
+    );
+    if (!hojaPedidos) return [];
+
+    const filas = await leerRango(
+      cred,
+      `${formatearNombreHojaA1(hojaPedidos)}!A1:H`
+    );
     if (filas.length <= 1) return [];
 
     const pedidos: Pedido[] = [];
@@ -342,6 +557,17 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
       if (ped) pedidos.push(ped);
     }
     return pedidos;
+  }
+
+  private async escribirPedidos(
+    cred: CredencialesGoogleSheets,
+    pedidos: Pedido[]
+  ): Promise<void> {
+    const titulos = await obtenerTitulosHojas(cred);
+    const [hojaPedidos] = await crearHojasFaltantes(cred, titulos, [
+      HOJA_PEDIDOS,
+    ]);
+    await reemplazarHoja(cred, hojaPedidos, serializarPedidos(pedidos));
   }
 
   async obtenerProductos(filtro?: FiltroProductosRepo): Promise<Producto[]> {
@@ -361,7 +587,7 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
       const productos = await this.leerProductos();
       const nuevo = construirNuevoProducto(datos, productos);
       const lista = [nuevo, ...productos];
-      await reemplazarHoja(cred, HOJA_PRODUCTOS, `${HOJA_PRODUCTOS}!A1`, serializarProductos(lista));
+      await this.escribirProductosPorCategoria(cred, lista);
       return nuevo;
     });
   }
@@ -374,11 +600,19 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
       const cred = obtenerCredenciales();
       const productos = await this.leerProductos();
       const indice = productos.findIndex((p) => p.id === id);
-      if (indice === -1) throw new NoEncontradoError(`No se encontró el producto '${id}'.`);
+      if (indice === -1) {
+        throw new NoEncontradoError(`No se encontró el producto '${id}'.`);
+      }
 
-      const actualizado = aplicarModificacionProducto(productos[indice], datos, productos);
-      const lista = productos.map((p, idx) => (idx === indice ? actualizado : p));
-      await reemplazarHoja(cred, HOJA_PRODUCTOS, `${HOJA_PRODUCTOS}!A1`, serializarProductos(lista));
+      const actualizado = aplicarModificacionProducto(
+        productos[indice],
+        datos,
+        productos
+      );
+      const lista = productos.map((p, idx) =>
+        idx === indice ? actualizado : p
+      );
+      await this.escribirProductosPorCategoria(cred, lista);
       return actualizado;
     });
   }
@@ -390,7 +624,9 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
   async eliminarProducto(id: string): Promise<void> {
     return ejecutarEnColaSheets(async () => {
       const idLimpio = (id || "").trim();
-      if (!idLimpio) throw new ValidacionError("El ID del producto es obligatorio.");
+      if (!idLimpio) {
+        throw new ValidacionError("El ID del producto es obligatorio.");
+      }
 
       const cred = obtenerCredenciales();
       const productos = await this.leerProductos();
@@ -398,7 +634,7 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
       if (restantes.length === productos.length) {
         throw new NoEncontradoError(`No se encontró el producto '${idLimpio}'.`);
       }
-      await reemplazarHoja(cred, HOJA_PRODUCTOS, `${HOJA_PRODUCTOS}!A1`, serializarProductos(restantes));
+      await this.escribirProductosPorCategoria(cred, restantes);
     });
   }
 
@@ -409,17 +645,23 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
     return ejecutarEnColaSheets(async () => {
       const cred = obtenerCredenciales();
       const productos = await this.leerProductos();
-      const { productosActualizados, resultado } = aplicarImportacionSobreProductos(
-        productos,
-        filas,
-        modo
-      );
-      await reemplazarHoja(
-        cred,
-        HOJA_PRODUCTOS,
-        `${HOJA_PRODUCTOS}!A1`,
-        serializarProductos(productosActualizados)
-      );
+      const { productosActualizados, resultado } =
+        aplicarImportacionSobreProductos(productos, filas, modo);
+      await this.escribirProductosPorCategoria(cred, productosActualizados);
+      return resultado;
+    });
+  }
+
+  async importarHojasProductos(
+    hojas: HojaPlanillaEntrada[],
+    modo: ModoImportacion
+  ): Promise<ResultadoImportacion> {
+    return ejecutarEnColaSheets(async () => {
+      const cred = obtenerCredenciales();
+      const productos = await this.leerProductos();
+      const { productosActualizados, resultado } =
+        aplicarImportacionSobreHojas(productos, hojas, modo);
+      await this.escribirProductosPorCategoria(cred, productosActualizados);
       return resultado;
     });
   }
@@ -437,12 +679,7 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
         this.leerPedidos(),
       ]);
       const nuevoPedido = crearPedidoSobreEstado(productos, pedidos, datos);
-      await reemplazarHoja(
-        cred,
-        HOJA_PEDIDOS,
-        `${HOJA_PEDIDOS}!A1`,
-        serializarPedidos([nuevoPedido, ...pedidos])
-      );
+      await this.escribirPedidos(cred, [nuevoPedido, ...pedidos]);
       return nuevoPedido;
     });
   }
@@ -457,18 +694,8 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
       const { pedidoActualizado, productosActualizados, pedidosActualizados } =
         confirmarPedidoSobreEstado(productos, pedidos, id);
 
-      await reemplazarHoja(
-        cred,
-        HOJA_PRODUCTOS,
-        `${HOJA_PRODUCTOS}!A1`,
-        serializarProductos(productosActualizados)
-      );
-      await reemplazarHoja(
-        cred,
-        HOJA_PEDIDOS,
-        `${HOJA_PEDIDOS}!A1`,
-        serializarPedidos(pedidosActualizados)
-      );
+      await this.escribirProductosPorCategoria(cred, productosActualizados);
+      await this.escribirPedidos(cred, pedidosActualizados);
       return pedidoActualizado;
     });
   }
@@ -483,18 +710,8 @@ export class GoogleSheetsRepository implements RepositorioCatalogo {
       const { pedidoActualizado, productosActualizados, pedidosActualizados } =
         cancelarPedidoSobreEstado(productos, pedidos, id);
 
-      await reemplazarHoja(
-        cred,
-        HOJA_PRODUCTOS,
-        `${HOJA_PRODUCTOS}!A1`,
-        serializarProductos(productosActualizados)
-      );
-      await reemplazarHoja(
-        cred,
-        HOJA_PEDIDOS,
-        `${HOJA_PEDIDOS}!A1`,
-        serializarPedidos(pedidosActualizados)
-      );
+      await this.escribirProductosPorCategoria(cred, productosActualizados);
+      await this.escribirPedidos(cred, pedidosActualizados);
       return pedidoActualizado;
     });
   }

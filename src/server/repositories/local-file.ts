@@ -1,15 +1,25 @@
-// Repositorio local en archivos JSON (data/productos.json y data/pedidos.json)
+// Repositorio local en archivos JSON (data/productos.json, data/pedidos.json) y espejo bidireccional data/catalogo.xlsx
 // Serializa operaciones en memoria y escribe de forma atómica con archivo temporal único.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { productosIniciales } from "@/src/data/productos-ejemplo";
-import type {
-  ModoImportacion,
-  Pedido,
-  Producto,
-  ResultadoImportacion,
-} from "@/src/types/producto";
+import type { HojaPlanillaEntrada } from "@/src/lib/planillas";
+import {
+  generarXlsxProductos,
+  leerFilasXlsx,
+} from "@/src/server/planillas-xlsx";
+import {
+  aplicarImportacionSobreHojas,
+  aplicarImportacionSobreProductos,
+  aplicarModificacionProducto,
+  cancelarPedidoSobreEstado,
+  confirmarPedidoSobreEstado,
+  construirNuevoProducto,
+  crearPedidoSobreEstado,
+  filtrarPedidos,
+  filtrarProductos,
+} from "@/src/server/repositories/reglas";
 import {
   NoEncontradoError,
   ValidacionError,
@@ -20,19 +30,16 @@ import {
   type ModificarProductoInput,
   type RepositorioCatalogo,
 } from "@/src/server/repositories/types";
-import {
-  aplicarImportacionSobreProductos,
-  aplicarModificacionProducto,
-  cancelarPedidoSobreEstado,
-  confirmarPedidoSobreEstado,
-  construirNuevoProducto,
-  crearPedidoSobreEstado,
-  filtrarPedidos,
-  filtrarProductos,
-} from "@/src/server/repositories/reglas";
+import type {
+  ModoImportacion,
+  Pedido,
+  Producto,
+  ResultadoImportacion,
+} from "@/src/types/producto";
 
 const PRODUCTOS_NOMBRE = "productos.json";
 const PEDIDOS_NOMBRE = "pedidos.json";
+const CATALOGO_XLSX_NOMBRE = "catalogo.xlsx";
 
 const globalLockRef = globalThis as typeof globalThis & {
   __catalogoLocalRepoQueue?: Promise<unknown>;
@@ -46,13 +53,21 @@ function ejecutarEnCola<T>(tarea: () => Promise<T>): Promise<T> {
   return siguiente;
 }
 
-async function escribirJsonAtomico(archivo: string, contenido: unknown): Promise<void> {
+function obtenerRutaData(nombreArchivo: string): string {
+  return path.join(process.cwd(), "data", nombreArchivo);
+}
+
+async function escribirBufferAtomico(
+  archivo: string,
+  buffer: Buffer
+): Promise<void> {
   await fs.mkdir(path.dirname(archivo), { recursive: true });
-  const temporal = `${archivo}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  const payload = JSON.stringify(contenido, null, 2);
+  const temporal = `${archivo}.${Date.now()}.${Math.random()
+    .toString(36)
+    .slice(2)}.tmp`;
 
   try {
-    await fs.writeFile(temporal, payload, "utf8");
+    await fs.writeFile(temporal, buffer);
     await fs.rename(temporal, archivo);
   } catch (error) {
     try {
@@ -64,6 +79,29 @@ async function escribirJsonAtomico(archivo: string, contenido: unknown): Promise
   }
 }
 
+async function escribirJsonAtomico(
+  archivo: string,
+  contenido: unknown
+): Promise<void> {
+  const payload = Buffer.from(JSON.stringify(contenido, null, 2), "utf8");
+  await escribirBufferAtomico(archivo, payload);
+}
+
+async function escribirCatalogoXlsxAtomico(
+  productos: Producto[],
+  pedidos: Pedido[]
+): Promise<void> {
+  const xlsxFile = obtenerRutaData(CATALOGO_XLSX_NOMBRE);
+  const buffer = await generarXlsxProductos(productos, pedidos);
+  await escribirBufferAtomico(xlsxFile, buffer);
+}
+
+async function leerJsonArray<T>(archivo: string): Promise<T[]> {
+  const crudo = await fs.readFile(archivo, "utf8");
+  const parseado = JSON.parse(crudo);
+  return Array.isArray(parseado) ? parseado : [];
+}
+
 async function asegurarArchivosIniciales(): Promise<void> {
   if (globalLockRef.__catalogoLocalInitPromise) {
     return globalLockRef.__catalogoLocalInitPromise;
@@ -71,21 +109,37 @@ async function asegurarArchivosIniciales(): Promise<void> {
 
   const tareaInit = (async () => {
     const dataDir = path.join(process.cwd(), "data");
-    const productosFile = path.join(process.cwd(), "data", PRODUCTOS_NOMBRE);
-    const pedidosFile = path.join(process.cwd(), "data", PEDIDOS_NOMBRE);
+    const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+    const pedidosFile = obtenerRutaData(PEDIDOS_NOMBRE);
+    const xlsxFile = obtenerRutaData(CATALOGO_XLSX_NOMBRE);
     await fs.mkdir(dataDir, { recursive: true });
+
+    let productosParaXlsx: Producto[] | null = null;
+    let pedidosParaXlsx: Pedido[] | null = null;
 
     try {
       await fs.access(productosFile);
     } catch {
       const semilla = filtrarProductos(productosIniciales);
       await escribirJsonAtomico(productosFile, semilla);
+      productosParaXlsx = semilla;
     }
 
     try {
       await fs.access(pedidosFile);
     } catch {
       await escribirJsonAtomico(pedidosFile, []);
+      pedidosParaXlsx = [];
+    }
+
+    try {
+      await fs.access(xlsxFile);
+    } catch {
+      const productos =
+        productosParaXlsx ?? (await leerJsonArray<Producto>(productosFile));
+      const pedidos =
+        pedidosParaXlsx ?? (await leerJsonArray<Pedido>(pedidosFile));
+      await escribirCatalogoXlsxAtomico(productos, pedidos);
     }
   })().finally(() => {
     globalLockRef.__catalogoLocalInitPromise = null;
@@ -97,22 +151,12 @@ async function asegurarArchivosIniciales(): Promise<void> {
 
 async function leerProductosArchivo(): Promise<Producto[]> {
   await asegurarArchivosIniciales();
-  const crudo = await fs.readFile(
-    path.join(process.cwd(), "data", PRODUCTOS_NOMBRE),
-    "utf8"
-  );
-  const parseado = JSON.parse(crudo);
-  return Array.isArray(parseado) ? parseado : [];
+  return leerJsonArray<Producto>(obtenerRutaData(PRODUCTOS_NOMBRE));
 }
 
 async function leerPedidosArchivo(): Promise<Pedido[]> {
   await asegurarArchivosIniciales();
-  const crudo = await fs.readFile(
-    path.join(process.cwd(), "data", PEDIDOS_NOMBRE),
-    "utf8"
-  );
-  const parseado = JSON.parse(crudo);
-  return Array.isArray(parseado) ? parseado : [];
+  return leerJsonArray<Pedido>(obtenerRutaData(PEDIDOS_NOMBRE));
 }
 
 export class LocalFileRepository implements RepositorioCatalogo {
@@ -133,11 +177,15 @@ export class LocalFileRepository implements RepositorioCatalogo {
 
   async crearProducto(datos: CrearProductoInput): Promise<Producto> {
     return ejecutarEnCola(async () => {
-      const productosFile = path.join(process.cwd(), "data", PRODUCTOS_NOMBRE);
-      const productos = await leerProductosArchivo();
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const [productos, pedidos] = await Promise.all([
+        leerProductosArchivo(),
+        leerPedidosArchivo(),
+      ]);
       const nuevo = construirNuevoProducto(datos, productos);
       const actualizados = [nuevo, ...productos];
       await escribirJsonAtomico(productosFile, actualizados);
+      await escribirCatalogoXlsxAtomico(actualizados, pedidos);
       return nuevo;
     });
   }
@@ -146,11 +194,16 @@ export class LocalFileRepository implements RepositorioCatalogo {
     return ejecutarEnCola(async () => {
       const id = typeof datos.id === "string" ? datos.id.trim() : "";
       if (!id) {
-        throw new ValidacionError("El ID del producto es obligatorio para modificar.");
+        throw new ValidacionError(
+          "El ID del producto es obligatorio para modificar."
+        );
       }
 
-      const productosFile = path.join(process.cwd(), "data", PRODUCTOS_NOMBRE);
-      const productos = await leerProductosArchivo();
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const [productos, pedidos] = await Promise.all([
+        leerProductosArchivo(),
+        leerPedidosArchivo(),
+      ]);
       const indice = productos.findIndex((p) => p.id === id);
       if (indice === -1) {
         throw new NoEncontradoError(`No se encontró el producto '${id}'.`);
@@ -161,8 +214,11 @@ export class LocalFileRepository implements RepositorioCatalogo {
         datos,
         productos
       );
-      const lista = productos.map((p, idx) => (idx === indice ? actualizado : p));
+      const lista = productos.map((p, idx) =>
+        idx === indice ? actualizado : p
+      );
       await escribirJsonAtomico(productosFile, lista);
+      await escribirCatalogoXlsxAtomico(lista, pedidos);
       return actualizado;
     });
   }
@@ -175,16 +231,22 @@ export class LocalFileRepository implements RepositorioCatalogo {
     return ejecutarEnCola(async () => {
       const idLimpio = (id || "").trim();
       if (!idLimpio) {
-        throw new ValidacionError("El ID del producto es obligatorio para eliminar.");
+        throw new ValidacionError(
+          "El ID del producto es obligatorio para eliminar."
+        );
       }
 
-      const productosFile = path.join(process.cwd(), "data", PRODUCTOS_NOMBRE);
-      const productos = await leerProductosArchivo();
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const [productos, pedidos] = await Promise.all([
+        leerProductosArchivo(),
+        leerPedidosArchivo(),
+      ]);
       const restantes = productos.filter((p) => p.id !== idLimpio);
       if (restantes.length === productos.length) {
         throw new NoEncontradoError(`No se encontró el producto '${idLimpio}'.`);
       }
       await escribirJsonAtomico(productosFile, restantes);
+      await escribirCatalogoXlsxAtomico(restantes, pedidos);
     });
   }
 
@@ -193,14 +255,63 @@ export class LocalFileRepository implements RepositorioCatalogo {
     modo: ModoImportacion
   ): Promise<ResultadoImportacion> {
     return ejecutarEnCola(async () => {
-      const productosFile = path.join(process.cwd(), "data", PRODUCTOS_NOMBRE);
-      const productos = await leerProductosArchivo();
-      const { productosActualizados, resultado } = aplicarImportacionSobreProductos(
-        productos,
-        filas,
-        modo
-      );
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const [productos, pedidos] = await Promise.all([
+        leerProductosArchivo(),
+        leerPedidosArchivo(),
+      ]);
+      const { productosActualizados, resultado } =
+        aplicarImportacionSobreProductos(productos, filas, modo);
       await escribirJsonAtomico(productosFile, productosActualizados);
+      await escribirCatalogoXlsxAtomico(productosActualizados, pedidos);
+      return resultado;
+    });
+  }
+
+  async importarHojasProductos(
+    hojas: HojaPlanillaEntrada[],
+    modo: ModoImportacion
+  ): Promise<ResultadoImportacion> {
+    return ejecutarEnCola(async () => {
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const [productos, pedidos] = await Promise.all([
+        leerProductosArchivo(),
+        leerPedidosArchivo(),
+      ]);
+      const { productosActualizados, resultado } =
+        aplicarImportacionSobreHojas(productos, hojas, modo);
+      await escribirJsonAtomico(productosFile, productosActualizados);
+      await escribirCatalogoXlsxAtomico(productosActualizados, pedidos);
+      return resultado;
+    });
+  }
+
+  async sincronizarDesdeExcelLocal(
+    modo: ModoImportacion = "reemplazar"
+  ): Promise<ResultadoImportacion> {
+    return ejecutarEnCola(async () => {
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const xlsxFile = obtenerRutaData(CATALOGO_XLSX_NOMBRE);
+      const [productos, pedidos] = await Promise.all([
+        leerProductosArchivo(),
+        leerPedidosArchivo(),
+      ]);
+
+      let buffer: Buffer;
+      try {
+        buffer = await fs.readFile(xlsxFile);
+      } catch {
+        throw new NoEncontradoError(
+          "No se encontró el archivo local data/catalogo.xlsx."
+        );
+      }
+
+      const hojas = await leerFilasXlsx(buffer);
+      const { productosActualizados, resultado } =
+        aplicarImportacionSobreHojas(productos, hojas, modo);
+
+      await escribirJsonAtomico(productosFile, productosActualizados);
+      await escribirCatalogoXlsxAtomico(productosActualizados, pedidos);
       return resultado;
     });
   }
@@ -214,7 +325,7 @@ export class LocalFileRepository implements RepositorioCatalogo {
 
   async crearPedido(datos: CrearPedidoInput): Promise<Pedido> {
     return ejecutarEnCola(async () => {
-      const pedidosFile = path.join(process.cwd(), "data", PEDIDOS_NOMBRE);
+      const pedidosFile = obtenerRutaData(PEDIDOS_NOMBRE);
       const [productos, pedidos] = await Promise.all([
         leerProductosArchivo(),
         leerPedidosArchivo(),
@@ -223,14 +334,15 @@ export class LocalFileRepository implements RepositorioCatalogo {
       const nuevoPedido = crearPedidoSobreEstado(productos, pedidos, datos);
       const pedidosActualizados = [nuevoPedido, ...pedidos];
       await escribirJsonAtomico(pedidosFile, pedidosActualizados);
+      await escribirCatalogoXlsxAtomico(productos, pedidosActualizados);
       return nuevoPedido;
     });
   }
 
   async confirmarPedido(id: string): Promise<Pedido> {
     return ejecutarEnCola(async () => {
-      const productosFile = path.join(process.cwd(), "data", PRODUCTOS_NOMBRE);
-      const pedidosFile = path.join(process.cwd(), "data", PEDIDOS_NOMBRE);
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const pedidosFile = obtenerRutaData(PEDIDOS_NOMBRE);
       const [productos, pedidos] = await Promise.all([
         leerProductosArchivo(),
         leerPedidosArchivo(),
@@ -246,6 +358,10 @@ export class LocalFileRepository implements RepositorioCatalogo {
         await escribirJsonAtomico(productosFile, productos);
         throw err;
       }
+      await escribirCatalogoXlsxAtomico(
+        productosActualizados,
+        pedidosActualizados
+      );
 
       return pedidoActualizado;
     });
@@ -253,8 +369,8 @@ export class LocalFileRepository implements RepositorioCatalogo {
 
   async cancelarPedido(id: string): Promise<Pedido> {
     return ejecutarEnCola(async () => {
-      const productosFile = path.join(process.cwd(), "data", PRODUCTOS_NOMBRE);
-      const pedidosFile = path.join(process.cwd(), "data", PEDIDOS_NOMBRE);
+      const productosFile = obtenerRutaData(PRODUCTOS_NOMBRE);
+      const pedidosFile = obtenerRutaData(PEDIDOS_NOMBRE);
       const [productos, pedidos] = await Promise.all([
         leerProductosArchivo(),
         leerPedidosArchivo(),
@@ -270,6 +386,10 @@ export class LocalFileRepository implements RepositorioCatalogo {
         await escribirJsonAtomico(productosFile, productos);
         throw err;
       }
+      await escribirCatalogoXlsxAtomico(
+        productosActualizados,
+        pedidosActualizados
+      );
 
       return pedidoActualizado;
     });

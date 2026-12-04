@@ -4,44 +4,105 @@ import type { Producto } from "@/src/types/producto";
 
 export const IMAGEN_PLACEHOLDER = "/placeholder-producto.svg";
 
-/**
- * Verifica que la URL de imagen sea segura y válida:
- * - Ruta local relativa que comience con "/" (no "//" ni "/\")
- * - URL absoluta con protocolo http: o https:
- * Rechaza javascript:, data:, vbscript:, cadenas vacías o con espacios/caracteres de control.
- */
-export function esImagenUrlValida(url: unknown): boolean {
-  if (typeof url !== "string") return false;
-  const limpia = url.trim();
-  if (!limpia) return false;
-  if (/[\s\u0000-\u001F\u007F]/.test(limpia)) return false;
+const REGEX_FORMULA_IMAGE =
+  /^=\s*IMAGE\s*\(\s*(['"])([^'"]+)\1(?:\s*[,;].*)?\)\s*$/i;
+const REGEX_RUTA_LOCAL_SEGURA = /^\/[a-zA-Z0-9/_.-]+$/;
+const REGEX_RUTA_API_IMAGEN =
+  /^\/api\/imagenes\/img-[a-f0-9]+\.(png|jpe?g|webp|svg)$/i;
+const REGEX_DRIVE_ID = /^[a-zA-Z0-9_-]{8,}$/;
 
-  if (limpia.startsWith("/")) {
-    if (limpia.startsWith("//") || limpia.startsWith("/\\")) {
-      return false;
+/**
+ * Si la celda viene con una fórmula de planilla `=IMAGE("url")` o `=IMAGE('url')`,
+ * devuelve la URL interna; en caso contrario devuelve el texto original recortado.
+ */
+export function extraerUrlDeFormulaImage(valor: string): string {
+  const limpio = valor.trim();
+  const match = REGEX_FORMULA_IMAGE.exec(limpio);
+  if (match && match[2]) {
+    return match[2].trim();
+  }
+  return limpio;
+}
+
+/**
+ * Convierte enlaces compartidos de Google Drive a enlace directo visualizable.
+ */
+function convertirUrlGoogleDrive(parsed: URL): string {
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "drive.google.com" && host !== "www.drive.google.com") {
+    return parsed.toString();
+  }
+
+  let fileId = "";
+  const matchFile = /\/(?:file\/)?d\/([a-zA-Z0-9_-]+)/.exec(parsed.pathname);
+  if (matchFile && matchFile[1]) {
+    fileId = matchFile[1];
+  } else {
+    const idParam = parsed.searchParams.get("id")?.trim() ?? "";
+    if (idParam) {
+      fileId = idParam;
     }
-    return limpia.length > 1;
+  }
+
+  if (fileId && REGEX_DRIVE_ID.test(fileId)) {
+    return `https://drive.google.com/uc?export=view&id=${fileId}`;
+  }
+
+  return parsed.toString();
+}
+
+/**
+ * Valida, extrae fórmula `=IMAGE(...)` y normaliza enlaces de Google Drive o rutas locales.
+ * Devuelve `null` si el valor es vacío, peligroso o no tiene formato válido.
+ */
+export function sanearYTransformarImagenUrl(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  const sinFormula = extraerUrlDeFormulaImage(url);
+  if (!sinFormula) return null;
+  if (/[\s\u0000-\u001F\u007F]/.test(sinFormula)) return null;
+
+  if (sinFormula.startsWith("/")) {
+    if (
+      sinFormula.startsWith("//") ||
+      sinFormula.startsWith("/\\") ||
+      sinFormula.includes("..")
+    ) {
+      return null;
+    }
+    if (sinFormula.startsWith("/api/imagenes/")) {
+      return REGEX_RUTA_API_IMAGEN.test(sinFormula) ? sinFormula : null;
+    }
+    return REGEX_RUTA_LOCAL_SEGURA.test(sinFormula) ? sinFormula : null;
   }
 
   try {
-    const parsed = new URL(limpia);
+    const parsed = new URL(sinFormula);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return false;
+      return null;
     }
-    return parsed.hostname.length > 0;
+    if (!parsed.hostname) return null;
+    return convertirUrlGoogleDrive(parsed);
   } catch {
-    return false;
+    return null;
   }
 }
 
 /**
- * Devuelve una URL segura para renderizar; si está vacía o es inválida, usa el placeholder local.
+ * Verifica que la URL de imagen (o fórmula `=IMAGE(...)` / link de Drive) sea segura y válida:
+ * - Ruta local segura (`/api/imagenes/...`, `/placeholder-producto.svg`, etc.)
+ * - URL absoluta con protocolo http: o https:
+ * Rechaza javascript:, data:, vbscript:, file:, cadenas vacías o textos rotos.
+ */
+export function esImagenUrlValida(url: unknown): boolean {
+  return sanearYTransformarImagenUrl(url) !== null;
+}
+
+/**
+ * Devuelve una URL segura y transformada para renderizar/guardar;
+ * si está vacía o es inválida, usa el placeholder local.
  */
 export function normalizarImagenUrl(url: unknown): string {
-  if (typeof url !== "string") return IMAGEN_PLACEHOLDER;
-  const limpia = url.trim();
-  if (!limpia) return IMAGEN_PLACEHOLDER;
-  return esImagenUrlValida(limpia) ? limpia : IMAGEN_PLACEHOLDER;
+  return sanearYTransformarImagenUrl(url) ?? IMAGEN_PLACEHOLDER;
 }
 
 /**

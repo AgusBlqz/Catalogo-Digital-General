@@ -1,12 +1,16 @@
 // Utilidades puras para parseo numérico, CSV, mapeo de columnas estándar y exportación CSV
 
-import type { ModoImportacion, Producto } from "@/src/types/producto";
+import { controlaStock } from "@/src/lib/stock";
 import {
   IMAGEN_PLACEHOLDER,
-  esImagenUrlValida,
   normalizarCategoria,
   normalizarTextoBusqueda,
+  sanearYTransformarImagenUrl,
 } from "@/src/lib/validacion";
+import type {
+  ErrorFilaImportacion,
+  Producto,
+} from "@/src/types/producto";
 
 export const COLUMNAS_ESTANDAR = [
   "id",
@@ -17,6 +21,7 @@ export const COLUMNAS_ESTANDAR = [
   "marca",
   "precio",
   "stock",
+  "stockControlado",
   "disponible",
   "destacado",
   "descripcionCorta",
@@ -35,11 +40,18 @@ const ALIAS_COLUMNAS: Record<ColumnaEstandar, string[]> = {
   marca: ["marca", "fabricante", "brand"],
   precio: ["precio", "valor", "importe", "preciounitario"],
   stock: ["stock", "cantidad", "disponibles", "existencias", "unidades"],
+  stockControlado: [
+    "stockcontrolado",
+    "controlarstock",
+    "controlstock",
+    "controlastock",
+    "llevastock",
+  ],
   disponible: ["disponible", "activo", "habilitado", "publicado"],
   destacado: ["destacado", "bestseller", "vitrina"],
   descripcionCorta: ["descripcioncorta", "descripcion", "detalle", "resumen"],
   descripcionLarga: ["descripcionlarga", "detallada", "notas", "detallecompleto"],
-  imagenUrl: ["imagenurl", "imagen", "foto", "url", "urlimagen"],
+  imagenUrl: ["imagenurl", "imagen", "foto", "url", "urlimagen", "linkimagen"],
 };
 
 function normalizarNombreColumna(encabezado: string): string {
@@ -83,31 +95,24 @@ export function parsearNumero(valor: unknown, defecto: number = 0): number {
     const ultimoPunto = sinMoneda.lastIndexOf(".");
     const ultimaComa = sinMoneda.lastIndexOf(",");
     if (ultimaComa > ultimoPunto) {
-      // Formato local: 15.000,50 -> 15000.50
       normalizado = sinMoneda.replace(/\./g, "").replace(",", ".");
     } else {
-      // Formato US: 15,000.50 -> 15000.50
       normalizado = sinMoneda.replace(/,/g, "");
     }
   } else if (tienePunto) {
     const puntos = (sinMoneda.match(/\./g) || []).length;
     if (puntos > 1) {
-      // Múltiples puntos: 1.250.000 -> 1250000
       normalizado = sinMoneda.replace(/\./g, "");
     } else if (/^-?[1-9]\d{0,2}\.\d{3}$/.test(sinMoneda)) {
-      // Punto de miles único: 15.000 -> 15000
       normalizado = sinMoneda.replace(".", "");
     }
   } else if (tieneComa) {
     const comas = (sinMoneda.match(/,/g) || []).length;
     if (comas > 1) {
-      // Múltiples comas: 1,250,000 -> 1250000
       normalizado = sinMoneda.replace(/,/g, "");
     } else if (/^-?[1-9]\d{0,2},\d{3}$/.test(sinMoneda)) {
-      // Coma de miles única: 15,000 -> 15000
       normalizado = sinMoneda.replace(",", "");
     } else {
-      // Coma decimal: 15000,50 -> 15000.50
       normalizado = sinMoneda.replace(",", ".");
     }
   }
@@ -219,6 +224,7 @@ export function generarCsvProductos(productos: Producto[]): string {
   filas.push(COLUMNAS_ESTANDAR.join(";"));
 
   for (const prod of productos) {
+    const tieneControl = controlaStock(prod);
     const celdas = [
       prod.id,
       prod.sku ?? "",
@@ -227,7 +233,8 @@ export function generarCsvProductos(productos: Producto[]): string {
       prod.subcategoria ?? "",
       prod.marca ?? "",
       prod.precio,
-      prod.stock,
+      tieneControl ? prod.stock : "",
+      tieneControl ? "true" : "false",
       prod.disponible ? "true" : "false",
       prod.destacado ? "true" : "false",
       prod.descripcionCorta ?? "",
@@ -283,7 +290,7 @@ function leerValorColumna(
   return { presente: true, valor: limpiarCelda(celdas[idx]) };
 }
 
-function parsearBooleano(valor: string): boolean | undefined {
+export function parsearBooleano(valor: string): boolean | undefined {
   const v = normalizarTextoBusqueda(valor);
   if (!v) return undefined;
   if (["true", "1", "si", "yes", "activo", "habilitado"].includes(v)) return true;
@@ -291,16 +298,40 @@ function parsearBooleano(valor: string): boolean | undefined {
   return undefined;
 }
 
-export interface FilaImportadaValidada {
+export interface HojaPlanillaEntrada {
+  nombreHoja: string;
+  categoriaPorDefecto?: string;
+  filas: string[][];
+  numerosFila?: number[];
+  mapaImagenesPorFila?: Map<number, string>;
+  mapaErroresImagenPorFila?: Map<number, string>;
+}
+
+export interface OpcionesMapeoPlanilla {
+  categoriaPorDefecto?: string;
+  mapaImagenesPorFila?: Map<number, string>;
+  mapaErroresImagenPorFila?: Map<number, string>;
+  numerosFila?: number[];
+  nombreHoja?: string;
+}
+
+export interface FilaMapeadaPlanilla {
   numeroFila: number;
+  hoja?: string;
   id?: string;
   sku?: string;
   nombre?: string;
   categoria?: string;
   subcategoria?: string;
   marca?: string;
-  precio?: number;
-  stock?: number;
+  precio: number;
+  precioPresente: boolean;
+  precioColumnaPresente: boolean;
+  stock: number;
+  stockPresente: boolean;
+  stockCeldaVacia: boolean;
+  stockControlado: boolean;
+  stockControladoExplicito?: boolean;
   disponible?: boolean;
   destacado?: boolean;
   descripcionCorta?: string;
@@ -309,125 +340,216 @@ export interface FilaImportadaValidada {
   tieneImagenExplicita: boolean;
 }
 
-export function parsearFilaImportacion(
-  celdas: string[],
-  numeroFila: number,
-  mapa: MapaColumnas,
-  esExistente: boolean,
-  modo: ModoImportacion
-): { ok: true; datos: FilaImportadaValidada } | { ok: false; motivo: string; referencia?: string } {
+export interface ResultadoMapeoPlanilla {
+  items: FilaMapeadaPlanilla[];
+  errores: ErrorFilaImportacion[];
+  totalFilasProcesadas: number;
+  mapa: MapaColumnas;
+}
+
+/**
+ * Mapea una matriz de filas (fila 0 = encabezados) a estructuras normalizadas de producto,
+ * soportando categoría por defecto de pestaña, imágenes embebidas por fila, links de Drive,
+ * fórmulas `=IMAGE(...)`, precios "A consultar" y stock opcional (`stockControlado`).
+ */
+export function mapearFilasAProductos(
+  filas: string[][],
+  opciones?: OpcionesMapeoPlanilla
+): ResultadoMapeoPlanilla {
+  if (filas.length === 0) {
+    throw new Error("La planilla no contiene encabezados ni filas de datos.");
+  }
+
+  const mapa = mapearEncabezadosPlanilla(filas[0]);
   const { indices } = mapa;
+  const items: FilaMapeadaPlanilla[] = [];
+  const errores: ErrorFilaImportacion[] = [];
+  const categoriaPorDefectoLimpia = opciones?.categoriaPorDefecto
+    ? normalizarCategoria(opciones.categoriaPorDefecto)
+    : undefined;
 
-  const id = leerValorColumna(celdas, indices, "id").valor || undefined;
-  const sku = leerValorColumna(celdas, indices, "sku").valor || undefined;
-  const nombreCol = leerValorColumna(celdas, indices, "nombre");
-  const catCol = leerValorColumna(celdas, indices, "categoria");
-  const subcatCol = leerValorColumna(celdas, indices, "subcategoria");
-  const marcaCol = leerValorColumna(celdas, indices, "marca");
-  const precioCol = leerValorColumna(celdas, indices, "precio");
-  const stockCol = leerValorColumna(celdas, indices, "stock");
-  const dispCol = leerValorColumna(celdas, indices, "disponible");
-  const destCol = leerValorColumna(celdas, indices, "destacado");
-  const descCortaCol = leerValorColumna(celdas, indices, "descripcionCorta");
-  const descLargaCol = leerValorColumna(celdas, indices, "descripcionLarga");
-  const imgCol = leerValorColumna(celdas, indices, "imagenUrl");
+  for (let i = 1; i < filas.length; i++) {
+    const celdas = filas[i];
+    const numeroFila = opciones?.numerosFila?.[i] ?? i + 1;
 
-  const referencia = sku || id || nombreCol.valor || undefined;
+    const id = leerValorColumna(celdas, indices, "id").valor || undefined;
+    const sku = leerValorColumna(celdas, indices, "sku").valor || undefined;
+    const nombreCol = leerValorColumna(celdas, indices, "nombre");
+    const catCol = leerValorColumna(celdas, indices, "categoria");
+    const subcatCol = leerValorColumna(celdas, indices, "subcategoria");
+    const marcaCol = leerValorColumna(celdas, indices, "marca");
+    const precioCol = leerValorColumna(celdas, indices, "precio");
+    const stockCol = leerValorColumna(celdas, indices, "stock");
+    const stockCtrlCol = leerValorColumna(celdas, indices, "stockControlado");
+    const dispCol = leerValorColumna(celdas, indices, "disponible");
+    const destCol = leerValorColumna(celdas, indices, "destacado");
+    const descCortaCol = leerValorColumna(celdas, indices, "descripcionCorta");
+    const descLargaCol = leerValorColumna(celdas, indices, "descripcionLarga");
+    const imgCol = leerValorColumna(celdas, indices, "imagenUrl");
 
-  if (!esExistente) {
-    if (!nombreCol.valor) {
-      return { ok: false, motivo: "Falta el campo obligatorio 'nombre' para crear producto nuevo.", referencia };
+    const referencia = sku || id || nombreCol.valor || undefined;
+    const categoriaResuelta = catCol.valor
+      ? normalizarCategoria(catCol.valor)
+      : categoriaPorDefectoLimpia;
+
+    let precio = 0;
+    let precioPresente = false;
+    if (precioCol.presente && precioCol.valor !== "") {
+      const precioNorm = normalizarTextoBusqueda(precioCol.valor);
+      if (precioNorm === "a consultar" || precioNorm === "consultar") {
+        precio = 0;
+        precioPresente = true;
+      } else {
+        const p = parsearNumero(precioCol.valor, Number.NaN);
+        if (!Number.isFinite(p) || p < 0) {
+          errores.push({
+            fila: numeroFila,
+            hoja: opciones?.nombreHoja,
+            motivo: `Precio inválido ('${precioCol.valor}'): debe ser >= 0 o vacío.`,
+            referencia,
+          });
+          continue;
+        }
+        precio = p;
+        precioPresente = true;
+      }
     }
-    if (!catCol.valor) {
-      return { ok: false, motivo: "Falta el campo obligatorio 'categoria' para crear producto nuevo.", referencia };
-    }
-  }
 
-  let precio: number | undefined;
-  if (precioCol.valor !== "") {
-    const p = parsearNumero(precioCol.valor, Number.NaN);
-    if (!Number.isFinite(p) || p < 0) {
-      return { ok: false, motivo: `Precio inválido ('${precioCol.valor}'): debe ser >= 0.`, referencia };
+    let stockControladoExplicito: boolean | undefined;
+    if (stockCtrlCol.valor !== "") {
+      stockControladoExplicito = parsearBooleano(stockCtrlCol.valor);
+      if (stockControladoExplicito === undefined) {
+        errores.push({
+          fila: numeroFila,
+          hoja: opciones?.nombreHoja,
+          motivo: `Valor inválido en 'stockControlado' ('${stockCtrlCol.valor}').`,
+          referencia,
+        });
+        continue;
+      }
     }
-    precio = p;
-  } else if (!esExistente) {
-    return { ok: false, motivo: "Falta el campo obligatorio 'precio' para crear producto nuevo.", referencia };
-  }
 
-  let stock: number | undefined;
-  if (stockCol.valor !== "") {
-    const s = parsearNumero(stockCol.valor, Number.NaN);
-    if (!Number.isFinite(s) || !Number.isInteger(s) || s < 0) {
-      return {
-        ok: false,
-        motivo: `Stock inválido ('${stockCol.valor}'): debe ser un número entero >= 0.`,
-        referencia,
-      };
+    let stock = 0;
+    let stockCeldaVacia = true;
+    let stockControlado = stockControladoExplicito ?? false;
+
+    if (stockCol.presente && stockCol.valor !== "") {
+      const stockNorm = normalizarTextoBusqueda(stockCol.valor);
+      if (stockNorm === "a pedido" || stockNorm === "sin control") {
+        stock = 0;
+        stockCeldaVacia = true;
+        stockControlado = false;
+      } else {
+        const s = parsearNumero(stockCol.valor, Number.NaN);
+        if (!Number.isFinite(s) || !Number.isInteger(s) || s < 0) {
+          errores.push({
+            fila: numeroFila,
+            hoja: opciones?.nombreHoja,
+            motivo: `Stock inválido ('${stockCol.valor}'): debe ser un entero >= 0 o vacío.`,
+            referencia,
+          });
+          continue;
+        }
+        stock = s;
+        stockCeldaVacia = false;
+        stockControlado = stockControladoExplicito ?? true;
+      }
     }
-    stock = s;
-  } else if (!esExistente) {
-    return { ok: false, motivo: "Falta el campo obligatorio 'stock' para crear producto nuevo.", referencia };
-  } else if (modo === "restock") {
-    stock = 0;
-  }
 
-  let disponible: boolean | undefined;
-  if (dispCol.valor !== "") {
-    disponible = parsearBooleano(dispCol.valor);
-    if (disponible === undefined) {
-      return { ok: false, motivo: `Valor inválido en 'disponible' ('${dispCol.valor}').`, referencia };
+    let disponible: boolean | undefined;
+    if (dispCol.valor !== "") {
+      disponible = parsearBooleano(dispCol.valor);
+      if (disponible === undefined) {
+        errores.push({
+          fila: numeroFila,
+          hoja: opciones?.nombreHoja,
+          motivo: `Valor inválido en 'disponible' ('${dispCol.valor}').`,
+          referencia,
+        });
+        continue;
+      }
     }
-  }
 
-  let destacado: boolean | undefined;
-  if (destCol.valor !== "") {
-    destacado = parsearBooleano(destCol.valor);
-    if (destacado === undefined) {
-      return { ok: false, motivo: `Valor inválido en 'destacado' ('${destCol.valor}').`, referencia };
+    let destacado: boolean | undefined;
+    if (destCol.valor !== "") {
+      destacado = parsearBooleano(destCol.valor);
+      if (destacado === undefined) {
+        errores.push({
+          fila: numeroFila,
+          hoja: opciones?.nombreHoja,
+          motivo: `Valor inválido en 'destacado' ('${destCol.valor}').`,
+          referencia,
+        });
+        continue;
+      }
     }
-  }
 
-  let imagenUrl: string | undefined;
-  let tieneImagenExplicita = false;
-  if (imgCol.valor !== "") {
-    if (!esImagenUrlValida(imgCol.valor)) {
-      return {
-        ok: false,
-        motivo: "URL de imagen inválida (solo se permite ruta relativa '/' o http(s)://).",
-        referencia,
-      };
+    let imagenUrl: string | undefined;
+    let tieneImagenExplicita = false;
+    if (imgCol.valor !== "") {
+      const urlLimpia = sanearYTransformarImagenUrl(imgCol.valor);
+      if (!urlLimpia) {
+        errores.push({
+          fila: numeroFila,
+          hoja: opciones?.nombreHoja,
+          motivo:
+            "URL de imagen inválida (se admite ruta local '/', http(s)://, enlace de Google Drive o fórmula =IMAGE).",
+          referencia,
+        });
+        continue;
+      }
+      imagenUrl = urlLimpia;
+      tieneImagenExplicita = true;
+    } else {
+      const imgEmbebida = opciones?.mapaImagenesPorFila?.get(numeroFila);
+      if (imgEmbebida) {
+        imagenUrl = imgEmbebida;
+        tieneImagenExplicita = true;
+      } else {
+        const errorImgEmbebida =
+          opciones?.mapaErroresImagenPorFila?.get(numeroFila);
+        if (errorImgEmbebida) {
+          errores.push({
+            fila: numeroFila,
+            hoja: opciones?.nombreHoja,
+            motivo: errorImgEmbebida,
+            referencia,
+          });
+          continue;
+        }
+      }
     }
-    imagenUrl = imgCol.valor;
-    tieneImagenExplicita = true;
-  }
 
-  return {
-    ok: true,
-    datos: {
+    items.push({
       numeroFila,
+      hoja: opciones?.nombreHoja,
       id,
       sku,
       nombre: nombreCol.valor || undefined,
-      categoria: catCol.valor ? normalizarCategoria(catCol.valor) : undefined,
+      categoria: categoriaResuelta || undefined,
       subcategoria: subcatCol.presente ? subcatCol.valor || undefined : undefined,
       marca: marcaCol.presente ? marcaCol.valor || undefined : undefined,
       precio,
+      precioPresente,
+      precioColumnaPresente: precioCol.presente,
       stock,
+      stockPresente: stockCol.presente,
+      stockCeldaVacia,
+      stockControlado,
+      stockControladoExplicito,
       disponible,
       destacado,
       descripcionCorta: descCortaCol.presente ? descCortaCol.valor : undefined,
       descripcionLarga: descLargaCol.presente ? descLargaCol.valor : undefined,
       imagenUrl,
       tieneImagenExplicita,
-    },
-  };
-}
+    });
+  }
 
-export function extraerIdentificadoresFila(
-  celdas: string[],
-  mapa: MapaColumnas
-): { id?: string; sku?: string } {
-  const id = leerValorColumna(celdas, mapa.indices, "id").valor || undefined;
-  const sku = leerValorColumna(celdas, mapa.indices, "sku").valor || undefined;
-  return { id, sku };
+  return {
+    items,
+    errores,
+    totalFilasProcesadas: Math.max(0, filas.length - 1),
+    mapa,
+  };
 }

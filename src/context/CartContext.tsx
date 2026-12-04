@@ -1,6 +1,6 @@
 'use client';
 
-// Contexto global del Carrito de Compras con almacenamiento sincronizado y reconciliación
+// Contexto global del Carrito de Compras con almacenamiento sincronizado, stock opcional y reconciliación
 
 import React, {
   createContext,
@@ -11,6 +11,12 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import type { ItemCarrito, Producto } from '@/src/types/producto';
+import {
+  MAXIMO_SIN_CONTROL_STOCK,
+  controlaStock,
+  estaAgotado,
+  maximoUnidades,
+} from '@/src/lib/stock';
 import { normalizarImagenUrl } from '@/src/lib/validacion';
 
 const STORAGE_KEY = 'catalogo_carrito_v1';
@@ -64,6 +70,7 @@ function sanitizarItemsCargados(crudo: unknown): ItemCarrito[] {
     validos.push({
       producto: {
         ...prod,
+        stockControlado: controlaStock(prod),
         imagenUrl: normalizarImagenUrl(prod.imagenUrl),
       },
       cantidad,
@@ -128,6 +135,8 @@ interface CartContextType {
   abierto: boolean;
   totalUnidades: number;
   totalPrecio: number;
+  tieneItemsAConsultar: boolean;
+  tieneItemsConPrecio: boolean;
   avisoReconciliacion: string | null;
   limpiarAvisoReconciliacion: () => void;
   abrirCarrito: () => void;
@@ -184,7 +193,7 @@ export function CartProvider({
         };
       }
 
-      if (producto.stock <= 0) {
+      if (estaAgotado(producto)) {
         return { exito: false, mensaje: 'Producto sin stock disponible.' };
       }
 
@@ -192,16 +201,20 @@ export function CartProvider({
       const existente = actual.find((item) => item.producto.id === producto.id);
       const cantidadActual = existente ? existente.cantidad : 0;
       const nuevaCantidad = cantidadActual + cantidad;
+      const maximo = maximoUnidades(producto);
 
-      if (nuevaCantidad > producto.stock) {
+      if (nuevaCantidad > maximo) {
         return {
           exito: false,
-          mensaje: `Solo hay ${producto.stock} unidades disponibles de este producto.`,
+          mensaje: controlaStock(producto)
+            ? `Solo hay ${producto.stock} unidades disponibles de este producto.`
+            : `Podés agregar hasta ${MAXIMO_SIN_CONTROL_STOCK} unidades por pedido para este producto.`,
         };
       }
 
       const productoNormalizado: Producto = {
         ...producto,
+        stockControlado: controlaStock(producto),
         imagenUrl: normalizarImagenUrl(producto.imagenUrl),
       };
 
@@ -238,7 +251,7 @@ export function CartProvider({
       const existente = actual.find((item) => item.producto.id === productoId);
       if (!existente) return;
 
-      const maxStock = existente.producto.stock;
+      const maxStock = maximoUnidades(existente.producto);
       if (maxStock <= 0 || !existente.producto.disponible) {
         eliminarProducto(productoId);
         return;
@@ -275,17 +288,18 @@ export function CartProvider({
 
     for (const item of actual.items) {
       const real = mapa.get(item.producto.id);
-      if (!real || !real.disponible || real.stock <= 0) {
+      if (!real || !real.disponible || estaAgotado(real)) {
         huboCambioEstructura = true;
         cambios.push(`Se quitó "${item.producto.nombre}" (sin stock o no disponible)`);
         continue;
       }
 
-      const cantidadNueva = Math.min(item.cantidad, real.stock);
+      const maximo = maximoUnidades(real);
+      const cantidadNueva = Math.min(item.cantidad, maximo);
       if (cantidadNueva !== item.cantidad) {
         huboCambioEstructura = true;
         cambios.push(
-          `Se ajustó "${real.nombre}" a ${cantidadNueva} u. por stock vigente`
+          `Se ajustó "${real.nombre}" a ${cantidadNueva} u. por disponibilidad vigente`
         );
       }
 
@@ -298,6 +312,7 @@ export function CartProvider({
       if (
         real.nombre !== item.producto.nombre ||
         real.stock !== item.producto.stock ||
+        controlaStock(real) !== controlaStock(item.producto) ||
         imgReal !== item.producto.imagenUrl ||
         real.sku !== item.producto.sku ||
         real.categoria !== item.producto.categoria
@@ -308,6 +323,7 @@ export function CartProvider({
       siguientes.push({
         producto: {
           ...real,
+          stockControlado: controlaStock(real),
           imagenUrl: imgReal,
         },
         cantidad: cantidadNueva,
@@ -332,8 +348,28 @@ export function CartProvider({
   const totalPrecio = useMemo(
     () =>
       estado.items.reduce(
-        (acc, item) => acc + item.producto.precio * item.cantidad,
+        (acc, item) =>
+          acc +
+          (Number.isFinite(item.producto.precio) && item.producto.precio > 0
+            ? item.producto.precio * item.cantidad
+            : 0),
         0
+      ),
+    [estado.items]
+  );
+
+  const tieneItemsAConsultar = useMemo(
+    () =>
+      estado.items.some(
+        (item) => !Number.isFinite(item.producto.precio) || item.producto.precio <= 0
+      ),
+    [estado.items]
+  );
+
+  const tieneItemsConPrecio = useMemo(
+    () =>
+      estado.items.some(
+        (item) => Number.isFinite(item.producto.precio) && item.producto.precio > 0
       ),
     [estado.items]
   );
@@ -344,6 +380,8 @@ export function CartProvider({
       abierto,
       totalUnidades,
       totalPrecio,
+      tieneItemsAConsultar,
+      tieneItemsConPrecio,
       avisoReconciliacion: estado.avisoReconciliacion,
       limpiarAvisoReconciliacion,
       abrirCarrito,
@@ -361,6 +399,8 @@ export function CartProvider({
       abierto,
       totalUnidades,
       totalPrecio,
+      tieneItemsAConsultar,
+      tieneItemsConPrecio,
       limpiarAvisoReconciliacion,
       abrirCarrito,
       cerrarCarrito,

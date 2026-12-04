@@ -8,6 +8,7 @@ export interface Producto {
   marca?: string;
   precio: number;
   stock: number;
+  stockControlado?: boolean;
   disponible: boolean;
   destacado?: boolean;
   descripcionCorta: string;
@@ -61,6 +62,7 @@ export type ModoImportacion = "restock" | "reemplazar";
 
 export interface ErrorFilaImportacion {
   fila: number;
+  hoja?: string;
   motivo: string;
   referencia?: string;
 }
@@ -71,6 +73,8 @@ export interface ResultadoImportacion {
   omitidos: number;
   errores: ErrorFilaImportacion[];
   totalFilasProcesadas: number;
+  hojasProcesadas?: string[];
+  imagenesExtraidas?: number;
 }
 
 export interface DetalleFaltanteStock {

@@ -53,24 +53,24 @@ export default function AdminLogin({
 
   return (
     <div className="max-w-md mx-auto px-4 py-14 sm:py-20">
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6">
-        <div className="space-y-2">
+      <div className="bg-white rounded-3xl border border-[#E6E2D8] p-7 sm:p-8 space-y-6">
+        <div className="space-y-3">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5B6168] hover:text-[#141619] transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Volver al catálogo
           </Link>
 
-          <div className="w-11 h-11 rounded-2xl bg-slate-900 text-white flex items-center justify-center">
-            <Lock className="w-5 h-5 text-teal-400" />
+          <div className="w-11 h-11 rounded-2xl bg-[#16424B] text-white flex items-center justify-center">
+            <Lock className="w-5 h-5" />
           </div>
 
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-950">
-            Acceso de Administración
+          <h1 className="font-display text-2xl font-semibold text-[#141619]">
+            Acceso de administración
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500">
-            Ingresá la clave de administrador de {siteConfig.nombreTienda} para gestionar productos, inventario y pedidos.
+          <p className="text-xs sm:text-sm text-[#5B6168] leading-relaxed">
+            Ingresá la clave de administrador de {siteConfig.nombreTienda} para gestionar productos, planillas y pedidos.
           </p>
         </div>
 
@@ -88,7 +88,7 @@ export default function AdminLogin({
           <div>
             <label
               htmlFor="admin-password"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
+              className="block text-xs font-medium text-[#141619] mb-1.5"
             >
               Clave de administrador
             </label>
@@ -100,14 +100,14 @@ export default function AdminLogin({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Ingresá tu clave"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#f6f7f9] border border-slate-200 rounded-xl focus:outline-none focus:border-slate-800"
+              className="w-full px-3.5 py-2.5 text-sm bg-[#F8F7F4] border border-[#E6E2D8] rounded-xl text-[#141619] focus:outline-none focus:border-[#16424B]"
             />
           </div>
 
           <button
             type="submit"
             disabled={cargando || !password}
-            className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-full bg-[#16424B] hover:bg-[#0F3138] text-white text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer"
           >
             {cargando ? 'Verificando...' : 'Ingresar al panel'}
           </button>

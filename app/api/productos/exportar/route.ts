@@ -3,7 +3,10 @@ import { NextResponse } from "next/server";
 import { estaAutenticadoAdmin } from "@/src/server/auth";
 import { manejarErrorApi, respuestaNoAutorizado } from "@/src/server/api-errors";
 import { generarCsvProductos } from "@/src/lib/planillas";
-import { generarXlsxProductos } from "@/src/server/planillas-xlsx";
+import {
+  generarPlantillaXlsx,
+  generarXlsxProductos,
+} from "@/src/server/planillas-xlsx";
 import { obtenerRepositorio } from "@/src/server/repositories";
 import { ValidacionError } from "@/src/server/repositories/types";
 
@@ -22,15 +25,34 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       .trim()
       .toLowerCase();
 
-    if (formato !== "csv" && formato !== "xlsx") {
-      throw new ValidacionError("Formato inválido. Usá 'csv' o 'xlsx'.");
+    if (formato !== "csv" && formato !== "xlsx" && formato !== "plantilla") {
+      throw new ValidacionError(
+        "Formato inválido. Usá 'csv', 'xlsx' o 'plantilla'."
+      );
+    }
+
+    if (formato === "plantilla") {
+      const buffer = await generarPlantillaXlsx();
+      return new NextResponse(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          "Content-Type":
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition":
+            'attachment; filename="plantilla-catalogo-multicategoria.xlsx"',
+          "Cache-Control": "no-store",
+        },
+      });
     }
 
     const repo = obtenerRepositorio();
-    const productos = await repo.obtenerProductos({ soloDisponibles: false });
 
     if (formato === "xlsx") {
-      const buffer = await generarXlsxProductos(productos);
+      const [productos, pedidos] = await Promise.all([
+        repo.obtenerProductos({ soloDisponibles: false }),
+        repo.obtenerPedidos(),
+      ]);
+      const buffer = await generarXlsxProductos(productos, pedidos);
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
@@ -42,6 +64,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       });
     }
 
+    const productos = await repo.obtenerProductos({ soloDisponibles: false });
     const csv = generarCsvProductos(productos);
     return new NextResponse(csv, {
       status: 200,

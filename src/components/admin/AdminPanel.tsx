@@ -112,21 +112,21 @@ export default function AdminPanel({
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-9 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-10 space-y-6">
       {/* Cabecera */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E6E2D8]">
         <div>
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900 transition-colors mb-1.5"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5B6168] hover:text-[#141619] transition-colors mb-2"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Volver al catálogo público
           </Link>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
-            Panel de Administración
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#141619] tracking-tight">
+            Panel de administración
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Gestioná inventario, planillas y confirmación de pedidos.
+          <p className="text-xs sm:text-sm text-[#5B6168] mt-1">
+            Gestioná productos, categorías, planillas Excel y confirmación de pedidos.
           </p>
         </div>
 
@@ -135,7 +135,7 @@ export default function AdminPanel({
             type="button"
             onClick={recargarTodo}
             disabled={recargando}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-[#E6E2D8] bg-white text-[#141619] hover:bg-[#EFECE4]/60 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${recargando ? 'animate-spin' : ''}`}
@@ -146,7 +146,7 @@ export default function AdminPanel({
           <button
             type="button"
             onClick={handleCerrarSesion}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-xs font-semibold transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-[#E6E2D8] bg-white text-[#5B6168] hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-xs font-medium transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Cerrar sesión</span>
@@ -158,17 +158,19 @@ export default function AdminPanel({
       {mensajeExito && (
         <div
           role="status"
-          className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs sm:text-sm flex items-center justify-between gap-2"
+          className="p-3.5 rounded-2xl bg-white border border-[#16424B]/30 text-[#141619] text-xs sm:text-sm flex items-center justify-between gap-2"
         >
-          <div className="flex items-center gap-2">
-            <Check className="w-4 h-4 text-teal-700 shrink-0" />
+          <div className="flex items-center gap-2.5">
+            <span className="w-6 h-6 rounded-full bg-[#16424B] text-white flex items-center justify-center shrink-0">
+              <Check className="w-3.5 h-3.5" />
+            </span>
             <span>{mensajeExito}</span>
           </div>
           <button
             type="button"
             onClick={() => setMensajeExito('')}
             aria-label="Cerrar notificación"
-            className="text-teal-700 hover:text-teal-950 p-1 cursor-pointer"
+            className="text-[#5B6168] hover:text-[#141619] p-1 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -178,7 +180,7 @@ export default function AdminPanel({
       {mensajeError && (
         <div
           role="alert"
-          className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm flex items-center justify-between gap-2"
+          className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm flex items-center justify-between gap-2"
         >
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -196,23 +198,23 @@ export default function AdminPanel({
       )}
 
       {/* Pestañas */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+      <div className="flex items-center gap-2 border-b border-[#E6E2D8] pb-3">
         <button
           type="button"
           onClick={() => setPestana('inventario')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
             pestana === 'inventario'
-              ? 'bg-slate-900 text-white'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              ? 'bg-[#16424B] text-white'
+              : 'bg-white text-[#5B6168] hover:text-[#141619] border border-[#E6E2D8]'
           }`}
         >
           <Package className="w-4 h-4" />
-          <span>Productos e Inventario</span>
+          <span>Productos e inventario</span>
           <span
-            className={`px-1.5 py-0.2 rounded-full text-[11px] tabular-nums ${
+            className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums ${
               pestana === 'inventario'
-                ? 'bg-slate-700 text-slate-200'
-                : 'bg-slate-100 text-slate-600'
+                ? 'bg-white/15 text-white'
+                : 'bg-[#F8F7F4] text-[#5B6168]'
             }`}
           >
             {productos.length}
@@ -222,23 +224,23 @@ export default function AdminPanel({
         <button
           type="button"
           onClick={() => setPestana('pedidos')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
             pestana === 'pedidos'
-              ? 'bg-slate-900 text-white'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              ? 'bg-[#16424B] text-white'
+              : 'bg-white text-[#5B6168] hover:text-[#141619] border border-[#E6E2D8]'
           }`}
         >
           <ClipboardList className="w-4 h-4" />
           <span>Pedidos</span>
           {pendientesCount > 0 && (
-            <span className="px-2 py-0.2 rounded-full text-[11px] font-bold bg-amber-400 text-slate-950 tabular-nums">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#B46927] text-white tabular-nums">
               {pendientesCount} {pendientesCount === 1 ? 'pendiente' : 'pendientes'}
             </span>
           )}
         </button>
       </div>
 
-      {/* Contenido de pestaña activa */}
+      {/* Contenido activo */}
       {pestana === 'inventario' ? (
         <TabInventario
           productos={productos}

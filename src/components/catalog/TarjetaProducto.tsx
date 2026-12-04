@@ -1,10 +1,16 @@
 'use client';
 
-// Tarjeta de producto para el catálogo multirubro
+// Tarjeta editorial 4:5 centrada en la foto, con soporte "A consultar" y "A pedido"
+
 import React, { useState } from 'react';
-import { ShoppingBag, Eye, Check, AlertCircle } from 'lucide-react';
+import { ShoppingBag, Check } from 'lucide-react';
 import type { Producto } from '@/src/types/producto';
 import { formatearMoneda } from '@/src/lib/formato';
+import {
+  controlaStock,
+  estaAgotado,
+  maximoUnidades,
+} from '@/src/lib/stock';
 import { useCart } from '@/src/context/CartContext';
 import ImagenProducto from '@/src/components/ui/ImagenProducto';
 
@@ -22,12 +28,15 @@ export default function TarjetaProducto({
 
   const itemEnCarrito = items.find((i) => i.producto.id === producto.id);
   const cantidadEnCarrito = itemEnCarrito ? itemEnCarrito.cantidad : 0;
-  const sinStock = producto.stock <= 0 || !producto.disponible;
-  const limiteAlcanzado = !sinStock && cantidadEnCarrito >= producto.stock;
+  const conControl = controlaStock(producto);
+  const agotado = !producto.disponible || estaAgotado(producto);
+  const limiteAlcanzado =
+    !agotado && cantidadEnCarrito >= maximoUnidades(producto);
+  const esPrecioAConsultar = producto.precio <= 0;
 
   const handleAgregar = (e: React.MouseEvent): void => {
     e.stopPropagation();
-    if (sinStock || limiteAlcanzado) return;
+    if (agotado || limiteAlcanzado) return;
 
     const res = agregarProducto(producto, 1);
     if (res.exito) {
@@ -39,116 +48,94 @@ export default function TarjetaProducto({
   return (
     <article
       onClick={() => alAbrirDetalle(producto)}
-      className="group flex flex-col justify-between rounded-2xl border border-slate-200/90 bg-white p-3.5 sm:p-4 shadow-xs hover:shadow-md hover:border-slate-300 transition-all duration-200 cursor-pointer"
+      className="group flex flex-col justify-between rounded-2xl border border-[#E6E2D8] bg-white p-3.5 transition-colors duration-200 hover:border-[#16424B]/45 cursor-pointer"
     >
       <div>
-        {/* Imagen con insignias de categoría y stock */}
-        <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-slate-100 border border-slate-100">
+        {/* Fotografía 4:5 limpia sin sobrecarga visual */}
+        <div className="relative aspect-[4/5] w-full overflow-hidden rounded-xl bg-[#EFECE4]">
           <ImagenProducto
             src={producto.imagenUrl}
             alt={producto.nombre}
             sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
-            className="object-cover transition-transform duration-300 group-hover:scale-103"
+            className="object-cover transition-transform duration-500 group-hover:scale-[1.03]"
           />
 
-          <span className="absolute top-2.5 left-2.5 rounded-full bg-slate-900/85 backdrop-blur-xs px-2.5 py-1 text-[11px] font-medium text-white">
-            {producto.categoria}
-          </span>
-
-          <div className="absolute bottom-2.5 left-2.5">
-            {sinStock ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 px-2.5 py-0.5 text-[11px] font-semibold border border-rose-200">
-                <AlertCircle className="w-3 h-3" /> Agotado
-              </span>
-            ) : producto.stock <= 3 ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2.5 py-0.5 text-[11px] font-semibold border border-amber-200 tabular-nums">
-                Últimas {producto.stock} u.
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 text-teal-800 px-2.5 py-0.5 text-[11px] font-medium border border-teal-200 tabular-nums">
-                Stock: {producto.stock}
-              </span>
-            )}
-          </div>
+          {agotado ? (
+            <span className="absolute top-3 left-3 rounded-full bg-white/95 border border-[#E6E2D8] px-2.5 py-1 text-[11px] font-medium text-[#141619]">
+              Agotado
+            </span>
+          ) : !conControl ? (
+            <span className="absolute top-3 left-3 rounded-full bg-[#FBF6F0]/95 border border-[#E6E2D8] px-2.5 py-1 text-[11px] font-medium text-[#B46927]">
+              A pedido
+            </span>
+          ) : null}
         </div>
 
-        {/* Información del Producto */}
-        <div className="mt-3 space-y-1">
-          {producto.marca && (
-            <p className="text-[11px] font-semibold text-slate-500">
-              {producto.marca}
-            </p>
-          )}
+        {/* Datos esenciales */}
+        <div className="mt-3.5 space-y-1 px-0.5">
+          <p className="text-xs text-[#5B6168] truncate">
+            {producto.categoria}
+            {producto.marca ? ` — ${producto.marca}` : ''}
+          </p>
 
-          <h3 className="text-sm sm:text-base font-semibold text-slate-900 line-clamp-2 leading-snug group-hover:text-teal-800 transition-colors">
+          <h3 className="text-sm sm:text-base font-medium text-[#141619] line-clamp-2 leading-snug group-hover:text-[#16424B] transition-colors">
             {producto.nombre}
           </h3>
 
-          <p className="text-xs text-slate-500 line-clamp-2 pt-0.5">
-            {producto.descripcionCorta}
-          </p>
+          {producto.descripcionCorta && (
+            <p className="text-xs text-[#5B6168] line-clamp-2 pt-0.5 leading-relaxed">
+              {producto.descripcionCorta}
+            </p>
+          )}
         </div>
       </div>
 
-      {/* Precio y Acciones */}
-      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-        <div>
-          <span className="text-[11px] text-slate-400 block leading-none mb-0.5">
-            Precio
-          </span>
-          <span className="text-base sm:text-lg font-bold text-slate-950 tabular-nums">
-            {formatearMoneda(producto.precio)}
-          </span>
-        </div>
+      {/* Precio y acción */}
+      <div className="mt-4 pt-3 border-t border-[#E6E2D8] flex items-center justify-between gap-2 px-0.5">
+        <span
+          className={`text-sm sm:text-base font-semibold tabular-nums ${
+            esPrecioAConsultar ? 'text-[#16424B]' : 'text-[#141619]'
+          }`}
+        >
+          {formatearMoneda(producto.precio)}
+        </span>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              alAbrirDetalle(producto);
-            }}
-            aria-label={`Ver detalles de ${producto.nombre}`}
-            className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
-          >
-            <Eye className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            disabled={sinStock || limiteAlcanzado}
-            onClick={handleAgregar}
-            title={
-              sinStock
-                ? 'Producto agotado'
-                : limiteAlcanzado
-                ? 'Ya tenés todo el stock en tu pedido'
-                : 'Agregar al pedido'
-            }
-            aria-label={`Agregar ${producto.nombre} al pedido`}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all ${
-              sinStock || limiteAlcanzado
-                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                : agregadoReciente
-                ? 'bg-teal-700 text-white cursor-pointer'
-                : 'bg-slate-900 hover:bg-slate-800 text-white active:scale-95 shadow-xs cursor-pointer'
-            }`}
-          >
-            {agregadoReciente ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Listo</span>
-              </>
-            ) : limiteAlcanzado ? (
-              <span>Máximo</span>
-            ) : (
-              <>
-                <ShoppingBag className="w-3.5 h-3.5" />
-                <span>{sinStock ? 'Agotado' : 'Agregar'}</span>
-              </>
-            )}
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={agotado || limiteAlcanzado}
+          onClick={handleAgregar}
+          title={
+            agotado
+              ? 'Producto agotado'
+              : limiteAlcanzado
+              ? 'Alcanzaste el máximo disponible para tu pedido'
+              : 'Agregar al pedido'
+          }
+          aria-label={`Agregar ${producto.nombre} al pedido`}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium transition-colors ${
+            agotado || limiteAlcanzado
+              ? 'bg-[#EFECE4] text-[#5B6168] cursor-not-allowed'
+              : agregadoReciente
+              ? 'bg-[#0F3138] text-white cursor-pointer'
+              : 'bg-[#16424B] hover:bg-[#0F3138] text-white cursor-pointer'
+          }`}
+        >
+          {agregadoReciente ? (
+            <>
+              <Check className="w-3.5 h-3.5" />
+              <span>Listo</span>
+            </>
+          ) : limiteAlcanzado ? (
+            <span>Máximo</span>
+          ) : agotado ? (
+            <span>Agotado</span>
+          ) : (
+            <>
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>Agregar</span>
+            </>
+          )}
+        </button>
       </div>
     </article>
   );

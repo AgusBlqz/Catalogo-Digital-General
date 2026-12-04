@@ -1,8 +1,8 @@
 'use client';
 
 // Selector dinámico de categorías en formato de píldoras responsivas
+
 import React from 'react';
-import { Layers } from 'lucide-react';
 import { normalizarTextoBusqueda } from '@/src/lib/validacion';
 
 interface SelectorCategoriasProps {
@@ -22,31 +22,28 @@ export default function SelectorCategorias({
 }: SelectorCategoriasProps): React.JSX.Element {
   return (
     <div className="w-full">
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 px-0.5">
-        {/* Píldora: Todas */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
         <button
           type="button"
           onClick={() => alSeleccionarCategoria('todas')}
-          className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs sm:text-sm font-medium transition-all cursor-pointer ${
+          className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
             categoriaSeleccionada === 'todas'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200'
+              ? 'bg-[#16424B] text-white'
+              : 'bg-white text-[#5B6168] hover:text-[#141619] hover:border-[#16424B]/40 border border-[#E6E2D8]'
           }`}
         >
-          <Layers className="w-3.5 h-3.5" />
           <span>Todas</span>
           <span
-            className={`text-[11px] px-1.5 py-0.2 rounded-full tabular-nums ${
+            className={`text-[11px] px-1.5 py-0.5 rounded-full tabular-nums ${
               categoriaSeleccionada === 'todas'
-                ? 'bg-slate-700 text-slate-200'
-                : 'bg-slate-100 text-slate-500'
+                ? 'bg-white/15 text-white'
+                : 'bg-[#F8F7F4] text-[#5B6168]'
             }`}
           >
             {totalProductos}
           </span>
         </button>
 
-        {/* Píldoras por cada categoría activa */}
         {categorias.map((categoria) => {
           const clave = normalizarTextoBusqueda(categoria);
           const seleccionada =
@@ -59,18 +56,18 @@ export default function SelectorCategorias({
               key={clave}
               type="button"
               onClick={() => alSeleccionarCategoria(categoria)}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs sm:text-sm font-medium transition-all cursor-pointer ${
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
                 seleccionada
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200'
+                  ? 'bg-[#16424B] text-white'
+                  : 'bg-white text-[#5B6168] hover:text-[#141619] hover:border-[#16424B]/40 border border-[#E6E2D8]'
               }`}
             >
               <span>{categoria}</span>
               <span
-                className={`text-[11px] px-1.5 py-0.2 rounded-full tabular-nums ${
+                className={`text-[11px] px-1.5 py-0.5 rounded-full tabular-nums ${
                   seleccionada
-                    ? 'bg-slate-700 text-slate-200'
-                    : 'bg-slate-100 text-slate-500'
+                    ? 'bg-white/15 text-white'
+                    : 'bg-[#F8F7F4] text-[#5B6168]'
                 }`}
               >
                 {cantidad}
